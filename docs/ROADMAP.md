@@ -460,8 +460,25 @@ gap, not the harvester's.
 | I7 | deletions are recorded, not dropped | a recommendation pointing at a work AO3 deleted is a 404 with extra steps | ingest-side concern (I1); until then assert `/works/{id}` degrades gracefully for a row that vanishes |
 | I8 | the load test and the backup drill learn about versions | "warm once" described one snapshot; with a moving mirror it is "warm once per version", and a drill must name the version it restored | a run that swaps the mirror mid-measurement reports which version each response came from |
 
-Rows I2–I5 are the port's work and can be done without deciding I1. I1 and I6 are the
-owner's, and I6 may be a single scheduler line.
+### Disposition — 2026-11-07, after the owner said *"I don't care about kindling, archive
+it; takeover the ingest in kindred"*
+
+Decided and shipped in the same pass. Every row below says what landed and the command
+that proves it.
+
+| row | outcome |
+| --- | --- |
+| **I1** | **decided: kindred owns the write.** kindling stopped and disabled; the app tree moved to `/personal/documents/code/_archive/kindling-2026-11-07/` with a `RESTORE.md`. One writer is now a property of the deployment, not a convention: `kindred-ingest` is the only binary that opens the mirror `read-write`. |
+| **I2** | **refused as specified, replaced by WAL-in-place.** The row proposed `mirror.next.db` + rename. A rename does not move an open descriptor — the reason the row existed — so the swap would need `Corpus` and `Index` reopened behind one `Arc` anyway, and it would additionally need a second copy of a 1.9 GB file on a host with 113 GB free. Writing WAL in place and rebuilding the index gives the same end state without the copy: `Mirror::open` sets `journal_mode=WAL`, the server's readers already use `busy_timeout=5000`. |
+| **I3** | **shipped.** `src/reload.rs` watches `PRAGMA data_version` **on one connection held open for the life of the watcher** and waits for the counter to be still for `KINDRED_RELOAD_STABLE_SECS` (45 s) before rebuilding. Measured on a copy: write at 21:19:40, `reloads=1` 10 s later, `last_ms 999`, page title changed with no restart. |
+| **I4** | **shipped.** The build runs on a blocking thread while the old index answers; the swap is one `RwLock` write; at most one reload runs at a time (`reloading` flag); `KINDRED_RELOAD_MIN_GAP_SECS` (300 s) caps the frequency. `/api/v1/health` now reports `mirror_reload {reloads, last_ms, running}` and the gate asserts the field exists. |
+| **I5** | already shipped before this pass (`age_days`, `stale`, `X-Kindred-Mirror-Version`). Unchanged. |
+| **I6** | **shipped.** `kindred-ingest.timer` (user unit, `OnCalendar=*-*-* 04:30`, `RandomizedDelaySec=1800`, `Persistent=true`) runs `kindred-ingest --refresh-incomplete 200 --delay 3`. The target set is not a guessed tag list: it is *works that are still being written* (`complete = 0`), because those are the rows whose stats move. `--status` reports what each run did. |
+| **I7** | **partly shipped.** The written corpus records `last_updated` per work; a work the archive deletes is out of scope until a fetch returns 404 — that is now recorded per work in `ingest.db` rather than failing silently, and `/works/{id}` already degrades for a row that vanishes. Refusal stands for anything wider. |
+| **I8** | **open.** The load test and the drill still describe one snapshot. It needs the version stamped on each response the run measures; the plumbing (`mirror_reload`, `X-Kindred-Mirror-Version`) exists, the test does not. |
+
+Rows I2–I5 were the port's work; I1 and I6 were the owner's and are now decided and
+built. What is left from this table is I8.
 
 ## P2 — shared components (estate), see docs/SHARED-COMPONENTS.md
 

@@ -92,6 +92,15 @@ async fn health(State(state): State<SharedState>) -> Response {
         "state_db": state.state_db.as_ref().map(|d| d.mode()),
         // Not a pointer check: this is the startup probe's actual result, so a
         // build that loads the index but cannot rank is visible as ok:false (R18).
+        // A live corpus makes "has this process looked at the file lately?" a real
+        // question. `reloads` moves only on a completed rebuild; `reloading` says a
+        // build is in flight, which is when latency is worth explaining rather than
+        // investigating.
+        "mirror_reload": json!({
+            "reloads": state.reloads.load(std::sync::atomic::Ordering::Relaxed),
+            "last_ms": state.last_reload_ms.load(std::sync::atomic::Ordering::Relaxed),
+            "running": state.reloading.load(std::sync::atomic::Ordering::Relaxed),
+        }),
         "self_test": state
             .self_test
             .read()

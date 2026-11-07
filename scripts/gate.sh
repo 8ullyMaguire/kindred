@@ -344,6 +344,25 @@ fi
 
 has "$(body "$BASE/recommend?seed=ao3_work:30788489")" 'took_ms' && bad "R11: page still embeds per-request timing" || ok "R11: boot payload has no per-request timing"
 
+# The writer that replaced kindling. Its absence is not a warning: with kindling
+# archived, this binary is the only thing that can grow the corpus.
+if [ -x /usr/local/bin/kindred-ingest ]; then
+  ok "ingest binary installed (/usr/local/bin/kindred-ingest)"
+  ingest_out=$(/usr/local/bin/kindred-ingest --db /home/alvaro/kindling-data/ao3_metadata.db --status 2>&1 | head -2)
+  case "$ingest_out" in
+    *"ingest state"*) ok "ingest reports its own run history" ;;
+    *) bad "ingest --status failed: $ingest_out" ;;
+  esac
+  # Refusing to start without a target is part of the contract a timer depends on.
+  /usr/local/bin/kindred-ingest --db /home/alvaro/kindling-data/ao3_metadata.db >/dev/null 2>&1
+  [ $? -eq 2 ] && ok "ingest refuses to start with no target (exit 2)" || bad "ingest exited non-2 with no target"
+else
+  bad "no ingest binary at /usr/local/bin/kindred-ingest"
+fi
+
+# The mirror is live: the server must be able to say whether it has looked lately.
+has "$(body "$BASE/api/v1/health")" '"mirror_reload"' && ok "health reports mirror reload counters" || bad "health has no mirror_reload"
+
 # R15: the movement badge ships (client-side, so the check is that the built bundle
 # carries it — the ranking itself is the parity harness's business).
 js=$(ls -t /home/alvaro/kindred-rs-web/assets/*.js 2>/dev/null | head -1)

@@ -9,6 +9,21 @@ license = "MIT"
 name = "kindred-rs"
 path = "src/main.rs"
 
+# The writer. A second binary on purpose: kindling (the Python harvester) was
+# archived 2026-11-07 and the corpus needed a replacement, but the constraint that
+# made this port worth building was "one static binary, no network in the request
+# path". Keeping ingest a separate target means the server binary still cannot fetch
+# anything: there is no HTTP client in the code it links, not even an unused one.
+[[bin]]
+name = "kindred-ingest"
+path = "src/bin/kindred_ingest.rs"
+required-features = ["ingest"]
+
+[features]
+# Off by default so `cargo build --release` produces a server with no network stack
+# and no HTML parser in it. `cargo build --release --features ingest` produces both.
+ingest = ["dep:reqwest", "dep:scraper", "dep:chrono"]
+
 [dependencies]
 axum = { version = "0.8", features = ["macros"] }
 tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "net", "signal", "time"] }
@@ -25,6 +40,16 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 thiserror = "2"
 anyhow = "1"
+chrono = { version = "0.4", features = ["clock", "serde"], optional = true }
+scraper = { version = "0.27", optional = true }
+reqwest = { version = "0.12", optional = true, default-features = false, features = [
+  "blocking",
+  "rustls-tls",
+  "gzip",
+] }
+
+[dev-dependencies]
+tempfile = "3"
 
 [profile.release]
 opt-level = 2

@@ -10,12 +10,15 @@ pub mod engine;
 pub mod error;
 pub mod eval;
 pub mod glicko;
+#[cfg(feature = "ingest")]
+pub mod ingest;
 pub mod index;
 pub mod mmr;
 pub mod model;
 pub mod pages;
 pub mod pool_cache;
 pub mod pages_extra;
+pub mod reload;
 pub mod rerank;
 pub mod signals;
 pub mod state;

@@ -297,6 +297,9 @@ fn main() -> anyhow::Result<()> {
         assoc: Arc::new(kindred_rs::state::Assoc::new()),
         pool_cache: Arc::new(kindred_rs::pool_cache::PoolCache::new()),
         self_test: Arc::new(RwLock::new(kindred_rs::state::SelfTest::default())),
+        reloading: std::sync::atomic::AtomicBool::new(false),
+        reloads: std::sync::atomic::AtomicU64::new(0),
+        last_reload_ms: std::sync::atomic::AtomicU64::new(0),
         cfg: cfg.clone(),
     });
 
@@ -308,6 +311,22 @@ fn main() -> anyhow::Result<()> {
         // Load the corpus-wide artefacts once, off the request path. Until this
         // finishes /api/v1/health answers 503, so a load balancer never sends a
         // reader to a server that cannot answer yet.
+        // The mirror watcher starts before the first load finishes and waits for
+        // readiness itself, so there is no ordering between "the index is up" and
+        // "something is watching the file".
+        {
+            let watcher_state = state.clone();
+            tokio::spawn(async move {
+                while !watcher_state
+                    .ready
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+                kindred_rs::reload::watch(watcher_state).await;
+            });
+        }
+
         let loader_state = state.clone();
         tokio::task::spawn_blocking(move || {
             let corpus = loader_state.corpus.clone();

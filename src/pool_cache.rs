@@ -78,6 +78,14 @@ impl PoolCache {
         entries.push_back((key, data));
     }
 
+    /// Drop every cached pool. Called on a mirror reload: a pool is a set of rows from
+    /// the corpus, so after the corpus changes it is not stale, it is wrong.
+    pub fn clear(&self) {
+        if let Ok(mut m) = self.entries.lock() {
+            m.clear();
+        }
+    }
+
     pub fn len(&self) -> usize {
         match self.entries.lock() {
             Ok(e) => e.len(),

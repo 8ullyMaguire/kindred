@@ -266,10 +266,64 @@ Three consequences, and they are the whole of this section:
   half-applied harvest. The mirror version is `max(updated_at)` plus a work count, and
   the reload triggers on a *stable* version (same value on two reads N seconds apart),
   not on the first change it notices.
-- **AO3 being down is the normal case.** It is down as this is written. Harvesting
-  continuity is kindling's problem until I1 says otherwise; what the port must do is
-  stay correct and honest while the number stops moving — which is what the age field
-  and the `stale` condition are for.
+- **AO3 being down is the normal case.** It is down as this is written. What the port
+  must do is stay correct and honest while the number stops moving — which is what the
+  age field and the `stale` condition are for.
+
+### 6c.1 What shipped (2026-11-07)
+
+Owner direction: *"I don't care about kindling, archive it; takeover the ingest in
+kindred."* I1 is therefore decided — **kindred owns the write** — and the rest of this
+section is no longer a design, it is a deployment.
+
+| piece | where | note |
+| --- | --- | --- |
+| the writer | `src/bin/kindred_ingest.rs`, `src/ingest/{parse,store,fetch,state}.rs` | behind `--features ingest`; `docs/INGEST.md` |
+| the archive | `/personal/documents/code/_archive/kindling-2026-11-07/` | `kindling.service` stopped **and disabled**; `8012` vhost removed; `RESTORE.md` explains why re-enabling it beside the ingest is wrong |
+| the watcher | `src/reload.rs` | `PRAGMA data_version`, one connection, stable window, budgeted rebuild, `Arc` swap |
+| the schedule | `kindred-ingest.timer` | 04:30 ±30 min, `--refresh-incomplete 200` |
+| the report | `/api/v1/health` → `mirror_reload {reloads, last_ms, running}` | the gate asserts the field |
+
+**Three things were measured that changed the design**, and each is worth the sentence:
+
+1. **`PRAGMA data_version` must be read on one connection held open.** The first version
+   of the watcher opened a connection per poll and never fired. Measured: after a
+   committed write, three fresh read-only connections in a row each returned
+   `data_version = 2`. The pragma reports changes *observed by that connection*; a new
+   connection has nothing to compare against. The watcher now holds its connection for
+   the life of the process, which is the only shape that can see anything.
+2. **The index cache fingerprint had to grow.** It was `(size, work count, max id)`.
+   A refresh of an existing work — the nightly job's whole output — moves none of them,
+   so the reload rebuilt the index and then handed back the **cached** one. Measured on
+   a copy: the DB said `RELOAD PROOF TITLE` and the page said the old title. `Index`
+   now carries `corpus_updated = max(last_updated)`, and the watcher rebuilds with
+   `Index::load_uncached`, because it already knows the file moved and the cache is
+   exactly the thing that failed to notice.
+3. **The reload is cheap when the file is in page cache, expensive when it is not.**
+   Measured: `reload_ms 999` for a 116 433-work corpus with the file warm; a cold start
+   on the same host takes minutes. The budget (`KINDRED_RELOAD_MIN_GAP_SECS=300`) exists
+   for the cold number, not the warm one.
+
+The end-to-end proof, on a **copy** of the mirror so a test could not touch the corpus:
+
+```
+$ sqlite3 /tmp/reload-mirror.db "UPDATE works SET title='RELOAD PROOF THREE',
+      last_updated='2026-11-07T21:40:00+00:00' WHERE id=30788489;"
+wrote at 21:19:40
+reloads=1 after ~10s
+last_ms: 999 running: False
+after: <title>RELOAD PROOF THREE — Kindred</title>
+log:   "mirror reloaded","works":116433,"reload_ms":999
+```
+
+No restart, no second writer, no renamed file.
+
+**What the archive says today.** `kindred-ingest --refresh-incomplete 3` selected three
+works and got `418 I'm a teapot` from all three; nothing was written
+(`ao3_metadata.db` mtime unchanged at 12:45) and `ingest.db` holds the three refusals
+with their reasons. That is the honest state of "scraping over time" while AO3 is
+closed to scripted clients, and it is why the parser is proven against captured fixtures
+(8 tests) rather than against the live site.
 
 **What this costs, stated.** A reload builds a 48 MB index plus a 10 MB head matrix;
 on this host that is tens of seconds of CPU, so it is scheduled and rate-limited, not

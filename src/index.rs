@@ -43,6 +43,9 @@ pub struct Index {
     pub corpus_len: u64,
     pub corpus_works: u64,
     pub corpus_max_id: i64,
+    /// `max(last_updated)` at build time — the fourth half of the cache fingerprint.
+    #[serde(default)]
+    pub corpus_updated: String,
     pub schema: u32,
 }
 
@@ -55,11 +58,30 @@ pub struct Fandom {
 
 impl Index {
     pub fn load(corpus: &Corpus, cfg: &Config) -> AppResult<Self> {
-        // Fingerprint the mirror on facts that only a real change moves: size,
-        // work count and the newest id. mtime is NOT used — a read-only open can
-        // move it (WAL shm recovery), which would rebuild for nothing.
-        let (corpus_len, corpus_works, corpus_max_id) = corpus_fingerprint(corpus)?;
+        Self::load_inner(corpus, cfg, true)
+    }
 
+    /// Rebuild without consulting the cache. Used by the mirror watcher: it already
+    /// knows the file changed, and the cache cannot be trusted to have noticed — the
+    /// fingerprint is (size, count, newest id), and a metadata refresh of an existing
+    /// work moves none of them. Serving the cache there would mean a `--refresh` run
+    /// that the site never sees.
+    pub fn load_uncached(corpus: &Corpus, cfg: &Config) -> AppResult<Self> {
+        Self::load_inner(corpus, cfg, false)
+    }
+
+    fn load_inner(corpus: &Corpus, cfg: &Config, use_cache: bool) -> AppResult<Self> {
+        // Fingerprint the mirror on facts that only a real change moves: size, work
+        // count, newest id and the newest `last_updated`. mtime is NOT used — a
+        // read-only open can move it (WAL shm recovery), which would rebuild for
+        // nothing. `last_updated` is there because an ingest that only refreshes an
+        // existing work changes nothing else, and that is most of what a harvest does.
+        let (corpus_len, corpus_works, corpus_max_id, corpus_updated) =
+            corpus_fingerprint(corpus)?;
+
+        let _ = &corpus_updated;
+
+        if use_cache {
         if let Ok(bytes) = std::fs::read(&cfg.cache_file) {
             match serde_json::from_slice::<Index>(&bytes) {
                 Ok(mut cached)
@@ -71,7 +93,8 @@ impl Index {
                         && cached.schema >= 2
                         && cached.corpus_len == corpus_len
                         && cached.corpus_works == corpus_works
-                        && cached.corpus_max_id == corpus_max_id =>
+                        && cached.corpus_max_id == corpus_max_id
+                        && cached.corpus_updated == corpus_updated =>
                 {
                     cached.rebuild_maps();
                     // The pair matrix lives in a binary sidecar, not in the
@@ -83,8 +106,10 @@ impl Index {
                 Err(e) => tracing::warn!(error = %e, "index cache unreadable; rebuilding"),
             }
         }
+        }
 
-        let mut index = Self::build(corpus, cfg, corpus_len, corpus_works, corpus_max_id)?;
+        let mut index =
+            Self::build(corpus, cfg, corpus_len, corpus_works, corpus_max_id, corpus_updated)?;
         index.rebuild_maps();
         if let Some(parent) = cfg.cache_file.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -108,6 +133,7 @@ impl Index {
         corpus_len: u64,
         corpus_works: u64,
         corpus_max_id: i64,
+        corpus_updated: String,
     ) -> AppResult<Self> {
         let built_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -190,6 +216,7 @@ impl Index {
             corpus_len,
             corpus_works,
             corpus_max_id,
+            corpus_updated,
             schema: CACHE_SCHEMA,
         })
     }
@@ -350,14 +377,23 @@ impl Index {
     }
 }
 
-fn corpus_fingerprint(corpus: &Corpus) -> AppResult<(u64, u64, i64)> {
+fn corpus_fingerprint(corpus: &Corpus) -> AppResult<(u64, u64, i64, String)> {
     let len = std::fs::metadata(corpus.path()).map(|m| m.len()).unwrap_or(0);
-    let (works, max_id) = corpus.with_dedicated(|c| {
-        c.query_row("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM works", [], |r| {
-            Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)?))
-        })
+    let (works, max_id, updated) = corpus.with_dedicated(|c| {
+        c.query_row(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(MAX(last_updated), '')
+             FROM works",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)? as u64,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        )
     })?;
-    Ok((len, works, max_id))
+    Ok((len, works, max_id, updated))
 }
 
 fn load_works(c: &Connection) -> rusqlite::Result<Vec<WorkLite>> {

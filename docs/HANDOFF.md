@@ -3,6 +3,30 @@
 2026-11-07 (evening). `docs/ROADMAP.md` holds the P1 parity table, the cutover
 record, and the archive criterion.
 
+## 2026-11-07, late: the ingest is kindred's
+
+kindling is **archived** (`/personal/documents/code/_archive/kindling-2026-11-07/`,
+`RESTORE.md` included), its user unit stopped and disabled, and its `8012` nginx vhost
+removed. `gravity.polarisocial.xyz` therefore has no upstream and no longer resolves to a
+page — that is the retirement, not an outage.
+
+The mirror now has exactly one writer, and it is this repo:
+
+| piece | proof |
+| --- | --- |
+| `kindred-ingest` (separate binary, `--features ingest`) | `strings kindred-rs \| grep -c rustls` → **0** |
+| parser against the AO3 grammar | `cargo test --features ingest` → **58 passed, 0 failed** |
+| the nightly refresh records refusals | `--refresh-incomplete 3` → `418 I'm a teapot` ×3, `0 applied`, mirror mtime unchanged |
+| the server notices a changed mirror | copy of the DB, one `UPDATE`, `reloads=1`, `last_ms 999`, page title changed, no restart |
+| the gate knows all of it | `107 passed, 0 failed, 2 skipped` on `127.0.0.1:8030` |
+
+Two bugs were found by that proof and are fixed in the same commit: the watcher must hold
+**one** connection for `PRAGMA data_version` to mean anything, and the index cache
+fingerprint had to include `max(last_updated)` or a refresh-only harvest was invisible.
+
+Still open from the live-mirror programme: **I8** (the load test and the backup drill do
+not yet name the mirror version each response came from).
+
 ## State: cut over AND archived
 
 `https://kindred.polarisocial.xyz` is served by the Rust port. Cloudflare points

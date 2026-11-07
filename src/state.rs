@@ -44,6 +44,15 @@ pub struct AppState {
     /// serves every algorithm on that seed.
     pub pool_cache: Arc<crate::pool_cache::PoolCache>,
     pub self_test: Arc<std::sync::RwLock<SelfTest>>,
+    /// Set while a mirror reload is building its index, so two reloads can never run at
+    /// once (and so health can say "a reload is in flight" rather than "the numbers are
+    /// odd").
+    pub reloading: std::sync::atomic::AtomicBool,
+    /// How many reloads have completed since boot, and how long the last one took.
+    /// Exposed by `/api/v1/health` because a live corpus makes "when did this process
+    /// last look at the file?" a question an operator actually asks.
+    pub reloads: std::sync::atomic::AtomicU64,
+    pub last_reload_ms: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Default)]
@@ -59,6 +68,14 @@ impl Assoc {
 
     pub fn get(&self) -> Option<Arc<crate::assoc::HeadMatrix>> {
         self.matrix.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Forget the association matrix: a reload means the head matrix was computed over
+    /// rows that may no longer exist.
+    pub fn reset(&self) {
+        if let Ok(mut m) = self.matrix.write() {
+            *m = None;
+        }
     }
 
     pub fn set(&self, m: crate::assoc::HeadMatrix) {
