@@ -96,6 +96,72 @@ Error shape: `{"error":{"code":"INVALID_SEED","message":"…"}}` with HTTP 400/4
 - Evidence per item, contribution = raw × weight.
 - `meta`: `{tune, weights, mirror, pool:{candidates, after_mmr}, degraded[], took_ms}`.
 
+## 6a. Owner gravity — the admin taste prior
+
+The site has one operator and a stated editorial position: every discovery surface
+should lean toward that operator's taste, by an amount that is configurable and
+visible, and the measurement surfaces must not lean at all.
+
+**Who.** The owner is the AO3 handle `Leather_Release_9057` (13 works in the
+mirror). The taste profile is the single row in the state DB's `profiles` table
+(`name = leather_release_9057`), with its tag weights in `profile_tags_v2`.
+
+**What.** A signal named `owner_taste`, scored per candidate as the evidence-
+weighted mean of the owner profile's tag weights over the candidate's tags:
+
+```
+owner_taste(c) = Σ_{t ∈ tags(c)} w_t · e_t  /  Σ_{t ∈ tags(c)} e_t
+```
+
+where `w_t` is the profile weight and `e_t` its evidence (works behind that tag).
+A tag with no evidence contributes weight 0, so a 1-work tag cannot outvote a
+20-work tag. Candidates sharing no profile tag score 0 rather than being dropped —
+gravity is a pull, not a filter.
+
+**How much.** `gravity` g ∈ [0, 1] is the coefficient of `owner_taste` in the
+active weight spec, i.e. the algorithm is `spec' = spec with owner_taste = g`.
+
+- Configured by `KINDRED_GRAVITY` (default `0.12`), overridable per surface
+  (`KINDRED_GRAVITY_WORKS`, `KINDRED_GRAVITY_HOME`, …), and per request
+  (`&gravity=0.25`, `&gravity=0` to see the neutral ranking).
+- **Capped at 0.30.** Above that the prior stops being a lean and starts being the
+  ranking; the cap is enforced in config parsing, not in the UI.
+- `g = 0` is a supported, tested configuration: the site must work as a neutral
+  recommender.
+
+**Where it applies.** Discovery surfaces only: `/recommend`, `/works/{id}`,
+`/underrated`, `/surprise`, `/path`, `/feed/*`, `/neighbours` (as a tie-break
+only), and the home feed.
+
+**Where it must NOT apply.** `/eval`, `/rank/{id}`, `/leaderboard`, `/mirror`,
+`/api/v1/arena/*`, and the arena's candidate pairing. These measure or report; a
+prior inside them makes the site grade its own homework. They force `g = 0` even
+when the environment sets one, and say so in `meta`.
+
+**It must be legible, not implicit.** Every response from a surface where gravity
+applies carries:
+
+```json
+"gravity": { "profile": "leather_release_9057", "weight": 0.12, "tags": 35,
+             "evidence_works": 3, "applied": true }
+```
+
+- Profile missing or empty → `"applied": false, "reason": "no owner profile"`, and
+  the ranking runs neutral. Never a silent zero, never a fabricated prior.
+- The HTML surfaces say it in words where a reader will see it ("ranked with a
+  lean toward the site owner's taste — turn it off"), because a prior that is
+  invisible is a rigged recommendation presented as an objective one.
+
+**Today's data is thin, and the spec says so.** The profile holds 35 tags from 3
+works, all with `evidence = 0`, and eight of them are AO3 warning/category tags
+(`f/m`, `multi`, `mature`, `rape/non-con`, …) that describe nearly everything.
+That is a starting prior, not a taste model: it justifies a small default g, and
+it makes "rebuild the owner profile from bookmarks" a prerequisite for raising it.
+
+**Interaction with reader feedback (later).** Owner gravity is the prior for
+anonymous readers. A reader with their own profile gets their own gravity instead;
+the two never multiply. One profile shapes a ranking, never two.
+
 ## 7. Success criteria (measurable)
 
 1. `cargo test --offline` green, including: rerank determinism/membership property
@@ -107,7 +173,9 @@ Error shape: `{"error":{"code":"INVALID_SEED","message":"…"}}` with HTTP 400/4
 4. Pages render with zero console errors and the AO3 classes present (asserted by
    a DOM check in the deploy gate).
 5. Memory RSS < 256 MB after the index loads.
-6. The production 8019 route still answers, unchanged, after the port deploys.
+6. `KINDRED_GRAVITY=0` and `KINDRED_GRAVITY=0.3` both serve, both name the value in
+   `meta.gravity`, and `/eval` reports `applied:false` in both cases.
+7. The archived Go route is not part of the production path; the port owns 8009.
 
 ## 8. Rejected alternatives
 

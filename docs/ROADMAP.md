@@ -181,6 +181,12 @@ work queue.
 | C1 | matrix in a binary sidecar, not JSON | **done** |
 | C2 | keep total RSS under ~400 MB | holding: 147–216 MB before the matrix, ~+10 MB after |
 | C3 | batch cost of the head matrix | **measured**: 198 s / 230 s contended, 1.3M pair increments. Lazy: it runs on the first `/neighbours` request, never during startup |
+| F1 | owner gravity: the admin taste prior as a signal | not started — spec in SPEC.md §6a. `profiles` already holds ONE row (`leather_release_9057`, source=works, 3 works) and `profile_tags_v2` 35 tags, **all with evidence 0**; the port reads neither |
+| F2 | `KINDRED_GRAVITY` (default 0.12, capped 0.30), per-surface override, `&gravity=` per request | not started — config parsing must reject > 0.30 rather than clamp silently |
+| F3 | discovery surfaces get gravity; `/eval /rank /leaderboard /mirror /api/v1/arena/*` force 0 and say so | not started — the catalogue is written in SPEC.md §6a so the exemption is a decision, not an omission |
+| F4 | `meta.gravity {profile, weight, tags, evidence_works, applied}` on every affected response, plus one visible sentence on the HTML pages | not started — an invisible prior is a rigged recommendation |
+| F5 | rebuild the owner profile from bookmarks (prerequisite for any g > 0.12) | not started — 35 tags from 3 works, 8 of them AO3 warnings/categories; today's profile cannot distinguish much |
+| F6 | measure gravity, do not assert it: `/eval` A/B at g=0 vs g=0.12 with a paired bootstrap CI; NO VERDICT if it straddles zero | not started |
 | C4 | reader-overlap statistics are sparse | measured: 180,697 links; do not build an author×author matrix |
 
 ## Cutover — 2026-11-07
