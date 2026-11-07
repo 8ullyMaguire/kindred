@@ -60,7 +60,7 @@ own, so a reader who knows AO3 can use it without learning a new interface.
 | path | content |
 |---|---|
 | `/` | search + seed form, corpus facts, example seeds |
-| `/search?q=&page=` | works matching title/author/summary, filters, pagination |
+| `/search?q=&page=` | **what ships today:** case-insensitive substring over `title` and `authors`, ordered by kudos, paginated. **Not implemented:** summary text, tag search, and every filter. This row previously promised "title/author/summary, filters" — it described a feature that was never built (see REVIEW-2026-11-07, R1) |
 | `/works/{id}` | AO3-style work page: blurb, tags by type, summary, stats, recommendations |
 | `/tags/{id}` | tag description + works list + related tags |
 | `/fandoms` | fandom index (shape-derived, cached) |
@@ -152,15 +152,55 @@ applies carries:
   lean toward the site owner's taste — turn it off"), because a prior that is
   invisible is a rigged recommendation presented as an objective one.
 
-**Today's data is thin, and the spec says so.** The profile holds 35 tags from 3
-works, all with `evidence = 0`, and eight of them are AO3 warning/category tags
-(`f/m`, `multi`, `mature`, `rape/non-con`, …) that describe nearly everything.
-That is a starting prior, not a taste model: it justifies a small default g, and
-it makes "rebuild the owner profile from bookmarks" a prerequisite for raising it.
+**The prior is gated on evidence, not on a coefficient.** `g` is forced to 0 — and
+the response says so in `meta.gravity {applied:false, reason:"profile below
+threshold"}` — until the profile has **≥ 100 tags carrying non-zero evidence from
+≥ 20 works**. Without that gate, `owner_taste(c) = Σw·e/Σe` is 0/0 for every candidate
+and the feature ships as a coefficient that multiplies nothing.
+
+**Today's data does not clear the gate, and the spec says so.** The profile holds 35
+tags from 3 works, **every one with `evidence = 0`**, and eight of them are AO3
+warning/category tags (`f/m`, `multi`, `mature`, `rape/non-con`, …) that describe
+nearly everything. So the effective launch value is g = 0 regardless of
+`KINDRED_GRAVITY`, and "rebuild the owner profile from bookmarks" (ROADMAP F5) is not
+a refinement — it is the precondition for the feature existing at all.
 
 **Interaction with reader feedback (later).** Owner gravity is the prior for
 anonymous readers. A reader with their own profile gets their own gravity instead;
 the two never multiply. One profile shapes a ranking, never two.
+
+## 6b. Caching, limits and logs — what exists, and what measures it
+
+Written because a spec that is silent about these is not neutral: it reads as "not
+decided", and a reviewer reasonably concluded "not implemented". Every number below
+is measured, and the measurement is the roadmap row it lives in.
+
+**Cached, in this order of size:**
+
+| layer | what | cost | how it is measured |
+| --- | --- | --- | --- |
+| tag co-occurrence | head matrix, 2,232 tags ≥ 200 works, 1,312,494 non-zero pairs, 10 MB binary sidecar | built once in ~198 s, loaded inline in ms | A12/A13; first `/neighbours` after a restart serves real lifts |
+| index | 116,433 works + 650,003 tags, 48 MB JSON cache | restart 16–22 s loaded, 1.6 s idle | the archive record |
+| candidate pool | raw **unweighted** signal values per `(seed, cap, corpus)`, 16 entries FIFO | first algorithm 403 ms, every later one **3–4 ms** | B10 |
+
+Rankings are deliberately **not** cached: the pool is the expensive part, ranking is
+arithmetic, and caching a ranking would make two algorithms incomparable on
+identical candidates.
+
+**Limited.** A fixed-window per-client-key limiter (`KINDRED_RATE_HOUR` 120,
+`KINDRED_RATE_DAY` 1200, 429 with `Retry-After`) guards `/api/v1/recommend` and
+records only after an answer is produced. **Known gap, in the roadmap:** the HTML
+`/recommend` and `/works/{id}` build the same pools and are not limited (R8).
+
+**Logged.** Structured JSON to stdout — `timestamp`, `level`, `fields`, `target` — on
+every lifecycle event (catalogue loaded, index loaded, recommendation path warmed,
+state DB open mode). `/api/v1/health` reports `{ok, state_db, works, tags}`. There are
+no aggregated metrics and no alerting (R5).
+
+**Served without JavaScript.** Every page is rendered server-side into
+`<div id="ssr">` inside the `#app` mount point and the SPA replaces it on hydration;
+the gate asserts page content over plain `curl`, and the browser check reports
+`blurbs=20` with `ssr-marker=0`.
 
 ## 7. Success criteria (measurable)
 
@@ -176,6 +216,14 @@ the two never multiply. One profile shapes a ranking, never two.
 6. `KINDRED_GRAVITY=0` and `KINDRED_GRAVITY=0.3` both serve, both name the value in
    `meta.gravity`, and `/eval` reports `applied:false` in both cases.
 7. The archived Go route is not part of the production path; the port owns 8009.
+8. **A visitor with no seed** reaches a work they open from `/` in one click, and the
+   landing page says *in a sentence* why each work is there. Status today: the click
+   holds (`/` renders 12 works with AO3 `h4.heading` blocks, 79 KB, 4.9 ms warm); the
+   sentence does not — the list is headed "Popular on this mirror" and gives no reason
+   per work. **This criterion is therefore not met**, and the gate check that would
+   assert it is deliberately not written yet: a check that cannot pass would make the
+   gate red for a known gap, which is noise, not signal. It gets a check in the same
+   commit that adds the explanations (R7).
 
 ## 8. Rejected alternatives
 
