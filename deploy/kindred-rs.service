@@ -17,6 +17,7 @@ Environment=CORPUS=/home/alvaro/kindling-data/ao3_metadata.db
 Environment=WEB=/home/alvaro/kindred-rs-web
 Environment=MODE=full
 Environment=RUST_LOG=info,kindred_rs=info
+Environment=KINDRED_CACHE=/home/alvaro/.cache/kindred-rs/index-v1.json
 
 ExecStart=/usr/local/bin/kindred-rs serve \
   --corpus ${CORPUS} \
@@ -35,6 +36,7 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
 ReadOnlyPaths=/mnt/disk-important
+ReadWritePaths=/home/alvaro/.cache/kindred-rs
 RestrictSUIDSGID=true
 RestrictNamespaces=true
 LockPersonality=true

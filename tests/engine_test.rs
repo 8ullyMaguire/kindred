@@ -24,6 +24,7 @@ fn setup(name: &str) -> (Engine, Config) {
         debug: true,
         preflight: true,
         pool_connections: 2,
+        cache_file: PathBuf::from(format!("target/fixtures/{name}-cache.json")),
     };
     let corpus = Arc::new(Corpus::open(&cfg.corpus, 2).unwrap());
     let index = Arc::new(Index::load(&corpus, &cfg).unwrap());

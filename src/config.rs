@@ -16,6 +16,9 @@ pub struct Config {
     pub debug: bool,
     pub preflight: bool,
     pub pool_connections: usize,
+    /// Where the serialized index cache lives. A full rebuild scans 1.9 GB of
+    /// mirror; the cache makes a restart seconds instead of minutes.
+    pub cache_file: PathBuf,
 }
 
 impl Config {
@@ -39,6 +42,10 @@ impl Config {
             debug: std::env::var("KINDRED_DEBUG").map(|v| v == "1" || v == "true").unwrap_or(false),
             preflight: false,
             pool_connections: 4,
+            cache_file: std::env::var("KINDRED_CACHE").map(PathBuf::from).unwrap_or_else(|_| {
+                let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+                PathBuf::from(home).join(".cache/kindred-rs/index-v1.json")
+            }),
         };
 
         let mut i = 0;
@@ -60,6 +67,7 @@ impl Config {
                 "--listen" => cfg.listen = take(&mut i)?,
                 "--web-dir" => cfg.web_dir = PathBuf::from(take(&mut i)?),
                 "--mode" => cfg.mode = take(&mut i)?,
+                "--cache" => cfg.cache_file = PathBuf::from(take(&mut i)?),
                 "-h" | "--help" => {
                     println!(
                         "kindred-rs serve [--corpus PATH] [--listen ADDR] [--web-dir DIR]\n\

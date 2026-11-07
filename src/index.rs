@@ -1,12 +1,16 @@
 use std::collections::HashMap;
+use std::path::Path;
 
 use rusqlite::Connection;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 use crate::corpus::Corpus;
 use crate::error::AppResult;
 use crate::model::*;
+
+/// Bumped when the on-disk cache layout changes. A mismatch rebuilds.
+const CACHE_SCHEMA: u32 = 1;
 
 /// Corpus-wide facts loaded ONCE at startup, never per request.
 ///
@@ -14,12 +18,19 @@ use crate::model::*;
 /// holds: the expensive aggregates (`df` per tag, the fandom index, the
 /// metadata table) are built before the server is declared ready, and a request
 /// that arrives earlier gets a 503 rather than paying for them.
+///
+/// A cold build scans 1.9 GB of mirror (~4 minutes on this disk); the serialized
+/// cache turns a restart into seconds. The cache is keyed on the corpus's size
+/// and mtime, so a changed mirror rebuilds instead of serving a stale index.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Index {
     pub works: Vec<WorkLite>,
+    #[serde(skip)]
     by_id: HashMap<WorkId, u32>,
+    #[serde(skip)]
     by_kudos: Vec<u32>,
-    tag_names: Vec<Option<Box<str>>>,
-    df: Vec<u32>,
+    pub tag_names: Vec<Option<Box<str>>>,
+    pub df: Vec<u32>,
     pub fandoms: Vec<Fandom>,
     pub total_works: u64,
     pub total_tags: u64,
@@ -27,9 +38,12 @@ pub struct Index {
     pub mirror_version: String,
     pub built_at: String,
     pub max_updated: String,
+    pub corpus_len: u64,
+    pub corpus_mtime: i64,
+    pub schema: u32,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Fandom {
     pub id: TagId,
     pub name: String,
@@ -37,25 +51,58 @@ pub struct Fandom {
 }
 
 impl Index {
-    pub fn load(corpus: &Corpus, _cfg: &Config) -> AppResult<Self> {
-        let built_at = {
-            let secs = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            format!("{secs}")
-        };
+    pub fn load(corpus: &Corpus, cfg: &Config) -> AppResult<Self> {
+        let (corpus_len, corpus_mtime) = corpus_meta(corpus.path());
+
+        if let Ok(bytes) = std::fs::read(&cfg.cache_file) {
+            match serde_json::from_slice::<Index>(&bytes) {
+                Ok(mut cached)
+                    if cached.schema == CACHE_SCHEMA
+                        && cached.corpus_len == corpus_len
+                        && cached.corpus_mtime == corpus_mtime =>
+                {
+                    cached.rebuild_maps();
+                    tracing::info!(cache = %cfg.cache_file.display(), "index loaded from cache");
+                    return Ok(cached);
+                }
+                Ok(_) => tracing::info!("index cache is stale; rebuilding"),
+                Err(e) => tracing::warn!(error = %e, "index cache unreadable; rebuilding"),
+            }
+        }
+
+        let mut index = Self::build(corpus, corpus_len, corpus_mtime)?;
+        index.rebuild_maps();
+        if let Some(parent) = cfg.cache_file.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match serde_json::to_vec(&index) {
+            Ok(bytes) => {
+                if let Err(e) = std::fs::write(&cfg.cache_file, &bytes) {
+                    tracing::warn!(error = %e, "could not write the index cache; next start rebuilds");
+                } else {
+                    tracing::info!(path = %cfg.cache_file.display(), bytes = bytes.len(), "index cache written");
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "could not serialize the index cache"),
+        }
+        Ok(index)
+    }
+
+    fn build(corpus: &Corpus, corpus_len: u64, corpus_mtime: i64) -> AppResult<Self> {
+        let built_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+            .to_string();
 
         // 1. The metadata table. This is the only full scan of `works` and it
         //    buys every list, search and sort in the process.
         let works = corpus.with_dedicated(load_works)?;
         let total_works = works.len() as u64;
 
-        let mut by_id = HashMap::with_capacity(works.len());
         let mut max_updated_days = i64::MIN;
         let mut max_updated = String::new();
-        for (i, w) in works.iter().enumerate() {
-            by_id.insert(w.id, i as u32);
+        for w in &works {
             if let Some(d) = w.updated_days {
                 if d > max_updated_days {
                     max_updated_days = d;
@@ -64,13 +111,6 @@ impl Index {
             }
         }
 
-        let mut by_kudos: Vec<u32> = (0..works.len() as u32).collect();
-        by_kudos.sort_by(|a, b| {
-            let wa = &works[*a as usize];
-            let wb = &works[*b as usize];
-            wb.kudos.cmp(&wa.kudos).then(wa.id.cmp(&wb.id))
-        });
-
         // 2. Tag names, indexed by id. `tags.id` is AUTOINCREMENT and dense
         //    enough that a Vec beats a HashMap by ~5x in memory.
         let (tag_names, max_tag_id) = corpus.with_dedicated(load_tag_names)?;
@@ -78,8 +118,7 @@ impl Index {
 
         // 3. Document frequency per tag.
         let mut df = vec![0u32; (max_tag_id as usize) + 1];
-        let df_rows = corpus.with_dedicated(load_df)?;
-        for (tag_id, count) in df_rows {
+        for (tag_id, count) in corpus.with_dedicated(load_df)? {
             if let Some(slot) = df.get_mut(tag_id as usize) {
                 *slot = count;
             }
@@ -117,8 +156,8 @@ impl Index {
 
         Ok(Self {
             works,
-            by_id,
-            by_kudos,
+            by_id: HashMap::new(),
+            by_kudos: Vec::new(),
             tag_names,
             df,
             fandoms,
@@ -128,15 +167,28 @@ impl Index {
             mirror_version,
             built_at,
             max_updated,
+            corpus_len,
+            corpus_mtime,
+            schema: CACHE_SCHEMA,
         })
+    }
+
+    fn rebuild_maps(&mut self) {
+        self.by_id = HashMap::with_capacity(self.works.len());
+        for (i, w) in self.works.iter().enumerate() {
+            self.by_id.insert(w.id, i as u32);
+        }
+        let mut order: Vec<u32> = (0..self.works.len() as u32).collect();
+        order.sort_by(|a, b| {
+            let wa = &self.works[*a as usize];
+            let wb = &self.works[*b as usize];
+            wb.kudos.cmp(&wa.kudos).then(wa.id.cmp(&wb.id))
+        });
+        self.by_kudos = order;
     }
 
     pub fn work(&self, id: WorkId) -> Option<&WorkLite> {
         self.by_id.get(&id).map(|i| &self.works[*i as usize])
-    }
-
-    pub fn work_slice(&self, idx: u32) -> &WorkLite {
-        &self.works[idx as usize]
     }
 
     pub fn tag_name(&self, id: TagId) -> Option<&str> {
@@ -200,6 +252,17 @@ impl Index {
     }
 }
 
+fn corpus_meta(path: &Path) -> (u64, i64) {
+    let meta = std::fs::metadata(path).ok();
+    let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    let mtime = meta
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    (len, mtime)
+}
+
 fn load_works(c: &Connection) -> rusqlite::Result<Vec<WorkLite>> {
     let mut stmt = c.prepare(
         "SELECT id, title, authors, rating, word_count, hits, kudos, bookmarks,
@@ -248,11 +311,7 @@ fn load_tag_names(c: &Connection) -> rusqlite::Result<(Vec<Option<Box<str>>>, i6
 }
 
 fn load_df(c: &Connection) -> rusqlite::Result<Vec<(i64, u32)>> {
-    let mut stmt = c.prepare(
-        "SELECT tag_id, COUNT(*) AS c FROM work_tags GROUP BY tag_id",
-    )?;
-    let it = stmt.query_map([], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? as u32))
-    })?;
+    let mut stmt = c.prepare("SELECT tag_id, COUNT(*) AS c FROM work_tags GROUP BY tag_id")?;
+    let it = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? as u32)))?;
     it.collect()
 }

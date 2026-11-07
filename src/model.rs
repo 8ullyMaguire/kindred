@@ -4,7 +4,7 @@ pub type WorkId = i64;
 pub type TagId = u32;
 
 /// The compact row the index keeps in memory for every work.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkLite {
     pub id: WorkId,
     pub title: String,
