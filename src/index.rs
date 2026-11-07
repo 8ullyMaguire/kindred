@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::path::Path;
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -10,7 +9,7 @@ use crate::error::AppResult;
 use crate::model::*;
 
 /// Bumped when the on-disk cache layout changes. A mismatch rebuilds.
-const CACHE_SCHEMA: u32 = 1;
+const CACHE_SCHEMA: u32 = 2;
 
 /// Corpus-wide facts loaded ONCE at startup, never per request.
 ///
@@ -39,7 +38,8 @@ pub struct Index {
     pub built_at: String,
     pub max_updated: String,
     pub corpus_len: u64,
-    pub corpus_mtime: i64,
+    pub corpus_works: u64,
+    pub corpus_max_id: i64,
     pub schema: u32,
 }
 
@@ -52,14 +52,18 @@ pub struct Fandom {
 
 impl Index {
     pub fn load(corpus: &Corpus, cfg: &Config) -> AppResult<Self> {
-        let (corpus_len, corpus_mtime) = corpus_meta(corpus.path());
+        // Fingerprint the mirror on facts that only a real change moves: size,
+        // work count and the newest id. mtime is NOT used — a read-only open can
+        // move it (WAL shm recovery), which would rebuild for nothing.
+        let (corpus_len, corpus_works, corpus_max_id) = corpus_fingerprint(corpus)?;
 
         if let Ok(bytes) = std::fs::read(&cfg.cache_file) {
             match serde_json::from_slice::<Index>(&bytes) {
                 Ok(mut cached)
                     if cached.schema == CACHE_SCHEMA
                         && cached.corpus_len == corpus_len
-                        && cached.corpus_mtime == corpus_mtime =>
+                        && cached.corpus_works == corpus_works
+                        && cached.corpus_max_id == corpus_max_id =>
                 {
                     cached.rebuild_maps();
                     tracing::info!(cache = %cfg.cache_file.display(), "index loaded from cache");
@@ -70,7 +74,7 @@ impl Index {
             }
         }
 
-        let mut index = Self::build(corpus, corpus_len, corpus_mtime)?;
+        let mut index = Self::build(corpus, corpus_len, corpus_works, corpus_max_id)?;
         index.rebuild_maps();
         if let Some(parent) = cfg.cache_file.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -88,7 +92,7 @@ impl Index {
         Ok(index)
     }
 
-    fn build(corpus: &Corpus, corpus_len: u64, corpus_mtime: i64) -> AppResult<Self> {
+    fn build(corpus: &Corpus, corpus_len: u64, corpus_works: u64, corpus_max_id: i64) -> AppResult<Self> {
         let built_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -168,7 +172,8 @@ impl Index {
             built_at,
             max_updated,
             corpus_len,
-            corpus_mtime,
+            corpus_works,
+            corpus_max_id,
             schema: CACHE_SCHEMA,
         })
     }
@@ -252,15 +257,14 @@ impl Index {
     }
 }
 
-fn corpus_meta(path: &Path) -> (u64, i64) {
-    let meta = std::fs::metadata(path).ok();
-    let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-    let mtime = meta
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    (len, mtime)
+fn corpus_fingerprint(corpus: &Corpus) -> AppResult<(u64, u64, i64)> {
+    let len = std::fs::metadata(corpus.path()).map(|m| m.len()).unwrap_or(0);
+    let (works, max_id) = corpus.with_dedicated(|c| {
+        c.query_row("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM works", [], |r| {
+            Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)?))
+        })
+    })?;
+    Ok((len, works, max_id))
 }
 
 fn load_works(c: &Connection) -> rusqlite::Result<Vec<WorkLite>> {

@@ -11,7 +11,7 @@ Type=simple
 # shared path or grant kindre traverse rights. Recorded in docs/ROADMAP.md.
 User=alvaro
 Group=alvaro
-WorkingDirectory=/home/alvaro/kindred-rs
+WorkingDirectory=/home/alvaro/kindred-rs-build
 
 Environment=CORPUS=/home/alvaro/kindling-data/ao3_metadata.db
 Environment=WEB=/home/alvaro/kindred-rs-web

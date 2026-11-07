@@ -40,7 +40,9 @@ impl Engine {
 
         let mut degraded: Vec<String> = vec!["embedding".into(), "als".into()];
 
+        let mut phase = Phase::new();
         let seed_tags = self.corpus.tags_for_work(seed)?;
+        phase.mark("seed_tags");
         let seed_ids: Vec<TagId> = seed_tags.iter().map(|t| t.id).collect();
 
         // The rarest seed tags are the ones that identify the work. Taking the
@@ -55,10 +57,12 @@ impl Engine {
 
         let pool_cap = req.pool.max(req.n).min(5000);
         let tag_pool = self.corpus.pool_by_tags(&rarest, seed, pool_cap as u32)?;
+        phase.mark("tag_pool");
 
         // Neighbour tags give the pool a second hop: candidates that share the
         // seed's neighbourhood but not a literal tag.
         let neighbour_votes_all = self.corpus.neighbours(&rarest, 25)?;
+        phase.mark("neighbours");
         let neighbour_tags: Vec<TagId> = neighbour_votes_all
             .iter()
             .filter(|(t, _)| {
@@ -71,8 +75,10 @@ impl Engine {
         let neighbour_pool = self
             .corpus
             .pool_by_tags(&neighbour_tags, seed, (pool_cap / 2).max(50) as u32)?;
+        phase.mark("neighbour_pool");
 
         let collab = self.corpus.collab_pool(seed, 400)?;
+        phase.mark("collab");
         if collab.is_empty() {
             degraded.push("collab".into());
         }
@@ -92,6 +98,7 @@ impl Engine {
         let votes: HashMap<TagId, u32> = neighbour_votes_all.iter().copied().collect();
 
         let tags_by_work = self.corpus.tags_for_works(&order)?;
+        phase.mark("tags_for_works");
         let candidates: Vec<(&WorkLite, Vec<TagId>)> = order
             .iter()
             .filter_map(|id| {
@@ -242,6 +249,7 @@ impl Engine {
             seed,
         };
 
+        phase.log(seed, items.len());
         Ok(RecResponse {
             seed: seed_card,
             items,
@@ -317,5 +325,27 @@ pub fn card_from(work: &WorkLite, tags: Vec<TagRef>, summary: Option<String>) ->
         freeforms,
         warnings,
         categories,
+    }
+}
+
+/// Per-phase timings, logged at debug. A 45-second first request has to say
+/// WHICH query produced it, or the next person measures it again.
+struct Phase {
+    last: Instant,
+    marks: Vec<(&'static str, u128)>,
+}
+
+impl Phase {
+    fn new() -> Self {
+        Self { last: Instant::now(), marks: Vec::new() }
+    }
+    fn mark(&mut self, name: &'static str) {
+        let now = Instant::now();
+        self.marks.push((name, now.duration_since(self.last).as_millis()));
+        self.last = now;
+    }
+    fn log(&self, seed: WorkId, candidates: usize) {
+        let detail: Vec<String> = self.marks.iter().map(|(n, ms)| format!("{n}={ms}ms")).collect();
+        tracing::debug!(seed, candidates, phases = %detail.join(" "), "recommend phases");
     }
 }

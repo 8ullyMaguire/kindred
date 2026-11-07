@@ -40,7 +40,7 @@ impl Corpus {
             )
             .map_err(|e| anyhow::anyhow!("opening {} read-only: {e}", path.display()))?;
             conn.execute_batch(
-                "PRAGMA query_only = ON; PRAGMA busy_timeout = 5000; PRAGMA mmap_size = 268435456;",
+                "PRAGMA query_only = ON; PRAGMA busy_timeout = 5000; PRAGMA mmap_size = 134217728;",
             )?;
             conns.push(Mutex::new(conn));
         }
@@ -64,13 +64,21 @@ impl Corpus {
         f(&guard).map_err(AppError::Db)
     }
 
-    /// Used only by the startup index loader; it may hold its connection for a
-    /// while and must not compete with request traffic for a slot.
+    /// Used only by the startup index loader. It opens its OWN connection
+    /// rather than borrowing a pooled slot: a four-minute scan must not hold
+    /// one of the four connections a request needs.
     pub fn with_dedicated<T>(
         &self,
         f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
     ) -> AppResult<T> {
-        self.with(f)
+        let conn = Connection::open_with_flags(
+            &self.path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| AppError::Internal(format!("opening {} for the index loader: {e}", self.path.display())))?;
+        conn.execute_batch("PRAGMA query_only = ON; PRAGMA busy_timeout = 15000;")
+            .map_err(AppError::Db)?;
+        f(&conn).map_err(AppError::Db)
     }
 
     pub fn counts(&self) -> AppResult<Counts> {

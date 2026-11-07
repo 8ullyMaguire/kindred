@@ -66,9 +66,6 @@ fn engine(state: &AppState) -> AppResult<Engine> {
     Ok(Engine::new(state.corpus.clone(), index))
 }
 
-fn json<T: serde::Serialize>(value: T) -> AppResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::to_value(value).map_err(|e| AppError::Internal(e.to_string()))?))
-}
 
 // ---------------------------------------------------------------- health
 

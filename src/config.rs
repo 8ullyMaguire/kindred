@@ -41,7 +41,7 @@ impl Config {
             secret: std::env::var("KINDRED_SECRET").unwrap_or_default(),
             debug: std::env::var("KINDRED_DEBUG").map(|v| v == "1" || v == "true").unwrap_or(false),
             preflight: false,
-            pool_connections: 4,
+            pool_connections: 2,
             cache_file: std::env::var("KINDRED_CACHE").map(PathBuf::from).unwrap_or_else(|_| {
                 let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
                 PathBuf::from(home).join(".cache/kindred-rs/index-v1.json")

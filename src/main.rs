@@ -60,8 +60,27 @@ fn main() -> anyhow::Result<()> {
                         mirror = %idx.mirror_version,
                         "index loaded"
                     );
+                    let idx = Arc::new(idx);
                     if let Ok(mut slot) = loader_state.index.write() {
-                        *slot = Some(Arc::new(idx));
+                        *slot = Some(idx.clone());
+                    }
+                    // Warm the request path before declaring readiness: the
+                    // first recommendation on a cold page cache took 45 s on
+                    // this disk. Ready must mean "can answer", not "loaded".
+                    if let Some(seed) = idx.top_works(1).first().map(|w| w.id) {
+                        let eng = engine::Engine::new(corpus.clone(), idx);
+                        match eng.recommend(
+                            seed,
+                            &engine::RecReq { n: 5, pool: 400, tune: cfg.tune.clone() },
+                        ) {
+                            Ok(r) => tracing::info!(
+                                seed,
+                                items = r.items.len(),
+                                took_ms = r.meta.took_ms,
+                                "recommendation path warmed"
+                            ),
+                            Err(e) => tracing::warn!(error = %e, "warm-up recommendation failed"),
+                        }
                     }
                     loader_state.ready.store(true, Ordering::SeqCst);
                 }

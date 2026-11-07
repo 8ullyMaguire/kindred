@@ -35,7 +35,7 @@ Status values: **built**, **partial**, **open**, **blocked** (with the blocker).
 | Dark mode, focus styles, skip link, reduced motion (#57, #209–213) | built | `kindred.css` |
 | Loading skeleton (#42) | built | `Results.svelte`, `Work.svelte` |
 | robots.txt, noindex (#27, #28) | built | `pages.rs`, `index.html` |
-| Deployed beside production on 8030/8031 | partial | unit + nginx config; cutover pending |
+| Deployed beside production on 8030/8031 | built | unit enabled, gate 32/32; cutover pending |
 
 Not in P0 and stated in `/about`: embeddings, ALS, summary search, accounts,
 ingest, arena.
@@ -80,6 +80,22 @@ Accounts (#220), AO3 OAuth (#221), scraping queues (#222–224), mirror hosting
 (#260), blockchain proofs (#270). Each is a separate product or a legal risk,
 not a missing feature.
 
+## Measured on thinkcentre (2026-11-07)
+
+| what | value |
+|---|---|
+| binary | 4.9 MB |
+| index cache | 49 MB, keyed on corpus size + work count + max id |
+| cold rebuild | 235 s, 280 MB peak |
+| restart from cache | 1.56 s, 147 MB |
+| RSS while serving | 156–216 MB |
+| recommend warm | 0.28–0.60 s |
+| recommend after page-cache eviction | 40–60 s (host has 7 GB of swap in use) |
+| mirror | 116,433 works / 650,003 tags / 180,697 interactions |
+
+The cold number is why the readiness flag exists and why the precomputed-tag-graph
+item (#8) is P2 rather than optional on this host.
+
 ## The port's own traps (learned while building P0)
 
 - **No `ORDER BY kudos` over `works` at request time.** There is no index on
@@ -92,8 +108,12 @@ not a missing feature.
 - **The corpus path is a symlink into `/mnt/disk-important` with a 750 mode.**
   The Go unit's user cannot read it after the target moved; the port runs as the
   owner until the ACL is fixed.
-- **A 600 MB `-wal` sits beside the mirror.** Read-only opens need a readable
-  `-shm`; a failed open must fail startup loudly, and it does.
+- **A 600 MB `-wal` sat beside the mirror.** The first read-only connection after
+  it appears pays a 45–60 s wal-index rebuild. Keep the WAL checkpointed, or the
+  first request after every restart eats it.
+- **`grep -q` inside a pipeline is a broken gate once the body exceeds 64 KB.**
+  grep exits at the first match, the writer gets SIGPIPE, and `pipefail` turns a
+  successful match into exit 141. `gate.sh` matches with `case` instead.
 
 ## Archive criterion (for the Go implementation)
 
