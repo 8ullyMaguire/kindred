@@ -111,6 +111,10 @@ pub struct RecMeta {
     pub pool: PoolMeta,
     pub degraded: Vec<String>,
     pub took_ms: u64,
+    /// True when this response re-ranked a cached pool: an algorithm switch on the
+    /// same seed. Measured, so the claim "the second algorithm costs milliseconds"
+    /// is checkable per response.
+    pub pool_cached: bool,
     pub seed: WorkId,
 }
 

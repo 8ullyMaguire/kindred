@@ -11,6 +11,7 @@ pub mod index;
 pub mod mmr;
 pub mod model;
 pub mod pages;
+pub mod pool_cache;
 pub mod pages_extra;
 pub mod rerank;
 pub mod signals;

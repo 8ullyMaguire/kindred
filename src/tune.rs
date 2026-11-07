@@ -12,6 +12,21 @@ pub struct Tune {
     pub mmr_lambda: f64,
 }
 
+/// Collect `w.<signal>=<value>` pairs from a query string or a JSON object.
+/// Values are parsed here, not by the caller, so a malformed override is a 400 and
+/// not a silently ignored knob.
+pub fn parse_overrides<'a, I>(pairs: I) -> BTreeMap<String, f64>
+where
+    I: Iterator<Item = (&'a str, &'a str)>,
+{
+    pairs
+        .filter_map(|(k, v)| {
+            let signal = k.strip_prefix("w.")?;
+            v.trim().parse::<f64>().ok().map(|x| (signal.to_string(), x))
+        })
+        .collect()
+}
+
 pub const SIGNALS: &[&str] = &[
     "tag_overlap",
     "neighbourhood",
@@ -25,6 +40,130 @@ pub const SIGNALS: &[&str] = &[
 fn map(pairs: &[(&str, f64)]) -> BTreeMap<String, f64> {
     pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect()
 }
+
+
+/// Named algorithms. Each is nothing but a weight vector over the same signals —
+/// no new code path, no new signal, no tuning knob that only one of them has. The
+/// name is the objective, so a reader can pick one without reading the numbers:
+///
+/// * `together` — the default blend: shares your tags and your readers.
+/// * `overlap` — "more of exactly this": tag overlap dominates.
+/// * `apart` — "same readers, different shelf": collaboration over tags.
+/// * `shelf` — popular and well-liked across the whole mirror.
+/// * `fresh` — recently updated first.
+/// * `deep-cut` — quality over popularity, so kudos cannot carry a weak work.
+/// * `canon` — the biggest, most-kudosed works.
+/// * `serendipity` — neighbourhood and recency, tag overlap deliberately small.
+///
+/// Every vector sums to 1.0 (`validate` refuses anything else), and the browser
+/// re-ranks with the same numbers from `rerank.spec.json`, so an algorithm is a
+/// declarative object both sides interpret identically.
+pub const ALGORITHMS: &[(&str, &[(&str, f64)], f64)] = &[
+    (
+        "together",
+        &[
+            ("tag_overlap", 0.26),
+            ("neighbourhood", 0.20),
+            ("collab", 0.16),
+            ("popularity", 0.12),
+            ("quality", 0.09),
+            ("recency", 0.09),
+            ("length_fit", 0.08),
+        ],
+        0.75,
+    ),
+    (
+        "overlap",
+        &[
+            ("tag_overlap", 0.50),
+            ("neighbourhood", 0.25),
+            ("quality", 0.10),
+            ("collab", 0.08),
+            ("popularity", 0.04),
+            ("recency", 0.02),
+            ("length_fit", 0.01),
+        ],
+        0.80,
+    ),
+    (
+        "apart",
+        &[
+            ("collab", 0.35),
+            ("neighbourhood", 0.30),
+            ("quality", 0.15),
+            ("length_fit", 0.10),
+            ("recency", 0.05),
+            ("popularity", 0.05),
+            ("tag_overlap", 0.00),
+        ],
+        0.70,
+    ),
+    (
+        "shelf",
+        &[
+            ("popularity", 0.35),
+            ("quality", 0.22),
+            ("tag_overlap", 0.15),
+            ("neighbourhood", 0.10),
+            ("collab", 0.10),
+            ("recency", 0.05),
+            ("length_fit", 0.03),
+        ],
+        0.75,
+    ),
+    (
+        "fresh",
+        &[
+            ("recency", 0.45),
+            ("tag_overlap", 0.20),
+            ("quality", 0.15),
+            ("length_fit", 0.10),
+            ("collab", 0.05),
+            ("popularity", 0.03),
+            ("neighbourhood", 0.02),
+        ],
+        0.65,
+    ),
+    (
+        "deep-cut",
+        &[
+            ("quality", 0.30),
+            ("tag_overlap", 0.25),
+            ("collab", 0.18),
+            ("neighbourhood", 0.10),
+            ("length_fit", 0.10),
+            ("recency", 0.05),
+            ("popularity", 0.02),
+        ],
+        0.85,
+    ),
+    (
+        "canon",
+        &[
+            ("popularity", 0.35),
+            ("quality", 0.30),
+            ("collab", 0.15),
+            ("tag_overlap", 0.10),
+            ("recency", 0.05),
+            ("length_fit", 0.03),
+            ("neighbourhood", 0.02),
+        ],
+        0.90,
+    ),
+    (
+        "serendipity",
+        &[
+            ("neighbourhood", 0.40),
+            ("collab", 0.20),
+            ("recency", 0.15),
+            ("quality", 0.10),
+            ("tag_overlap", 0.08),
+            ("popularity", 0.04),
+            ("length_fit", 0.03),
+        ],
+        0.55,
+    ),
+];
 
 impl Tune {
     pub fn by_name(name: &str) -> Self {
@@ -54,6 +193,56 @@ impl Tune {
             },
             _ => Self::full(),
         }
+    }
+
+    /// Resolve `?algo=` to a tune. `None` means "no such algorithm", which the
+    /// caller turns into a 400 listing the names it does know — silently falling
+    /// back to the default would make a typo look like a design decision.
+    pub fn by_algo(name: &str) -> Option<Self> {
+        let key = name.trim().to_ascii_lowercase().replace('_', "-");
+        ALGORITHMS.iter().find(|(n, _, _)| *n == key).map(|(n, pairs, lambda)| Self {
+            name: (*n).to_string(),
+            weights: map(pairs),
+            mmr_lambda: *lambda,
+        })
+    }
+
+    pub fn algorithm_names() -> Vec<&'static str> {
+        ALGORITHMS.iter().map(|(n, _, _)| *n).collect()
+    }
+
+    /// Apply `w.signal=value` overrides and re-normalise.
+    ///
+    /// Normalising after the override is deliberate: the weights ARE the scale, so
+    /// `w.popularity=0.5` on top of a vector already summing to 1.0 would otherwise
+    /// change the total score, not just the mix — and two runs could no longer be
+    /// compared. Refuses an unknown signal and a negative or non-finite value.
+    pub fn with_overrides(&self, overrides: &BTreeMap<String, f64>) -> Result<Self, String> {
+        if overrides.is_empty() {
+            return Ok(self.clone());
+        }
+        let mut out = self.clone();
+        out.name = format!("{}*", self.name);
+        for (signal, value) in overrides {
+            if !SIGNALS.contains(&signal.as_str()) {
+                return Err(format!(
+                    "unknown signal {signal}; known: {}",
+                    SIGNALS.join(", ")
+                ));
+            }
+            if !value.is_finite() || *value < 0.0 {
+                return Err(format!("weight for {signal} must be a finite number ≥ 0"));
+            }
+            out.weights.insert(signal.clone(), *value);
+        }
+        let sum: f64 = out.weights.values().sum();
+        if sum <= 0.0 {
+            return Err("weights sum to zero after overrides".to_string());
+        }
+        for v in out.weights.values_mut() {
+            *v /= sum;
+        }
+        Ok(out)
     }
 
     pub fn full() -> Self {
@@ -112,6 +301,50 @@ mod tests {
             let t = Tune::by_name(name);
             t.validate().unwrap_or_else(|e| panic!("{name}: {e}"));
         }
+    }
+
+    #[test]
+    fn every_algorithm_is_normalised_and_capped() {
+        let names = Tune::algorithm_names();
+        assert_eq!(names.len(), 8, "expected eight named algorithms");
+        for name in names {
+            let t = Tune::by_algo(name).unwrap_or_else(|| panic!("{name} missing"));
+            t.validate().unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(t.name, name);
+        }
+    }
+
+    #[test]
+    fn algorithms_are_actually_different() {
+        // Two names that produced the same vector would be a lie in the UI.
+        let a = Tune::by_algo("overlap").unwrap();
+        let b = Tune::by_algo("apart").unwrap();
+        assert!((a.weight("tag_overlap") - b.weight("tag_overlap")).abs() > 0.3);
+        assert!((a.weight("collab") - b.weight("collab")).abs() > 0.2);
+    }
+
+    #[test]
+    fn unknown_algorithm_is_none_not_a_fallback() {
+        assert!(Tune::by_algo("no-such-thing").is_none());
+        assert!(Tune::by_algo("Deep_Cut").is_some(), "names tolerate case and _");
+    }
+
+    #[test]
+    fn overrides_renormalise_and_refuse_nonsense() {
+        let t = Tune::by_algo("together").unwrap();
+        let mut o = BTreeMap::new();
+        o.insert("popularity".to_string(), 0.5);
+        let got = t.with_overrides(&o).unwrap();
+        assert!((got.sum() - 1.0).abs() < 1e-9, "sum {}", got.sum());
+        assert!(got.weight("popularity") > t.weight("popularity"));
+
+        let mut bad = BTreeMap::new();
+        bad.insert("nonsense".to_string(), 0.1);
+        assert!(t.with_overrides(&bad).is_err());
+
+        let mut neg = BTreeMap::new();
+        neg.insert("quality".to_string(), -1.0);
+        assert!(t.with_overrides(&neg).is_err());
     }
 
     #[test]

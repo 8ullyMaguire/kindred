@@ -71,6 +71,7 @@ fn main() -> anyhow::Result<()> {
         state_db,
         catalog,
         assoc: Arc::new(kindred_rs::state::Assoc::new()),
+        pool_cache: Arc::new(kindred_rs::pool_cache::PoolCache::new()),
         cfg: cfg.clone(),
     });
 
@@ -107,7 +108,7 @@ fn main() -> anyhow::Result<()> {
                         let eng = engine::Engine::new(corpus.clone(), idx);
                         match eng.recommend(
                             seed,
-                            &engine::RecReq { n: 5, pool: 400, tune: cfg.tune.clone() },
+                            &engine::RecReq::new(5, 400, cfg.tune.clone()),
                         ) {
                             Ok(r) => tracing::info!(
                                 seed,
@@ -168,11 +169,7 @@ fn preflight(cfg: Config) -> anyhow::Result<()> {
     let eng = engine::Engine::new(corpus.clone(), idx);
     let res = eng.recommend(
         seed,
-        &engine::RecReq {
-            n: 5,
-            pool: 200,
-            tune: cfg.tune.clone(),
-        },
+        &engine::RecReq::new(5, 200, cfg.tune.clone()),
     )?;
     println!(
         "recommend: seed={} items={} degraded={:?} took_ms={}",

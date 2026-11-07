@@ -29,6 +29,9 @@ pub struct AppState {
     /// building it is a full pass over `work_tags`, and a batch job must never be
     /// able to hold readiness at 503 (it did, once).
     pub assoc: Arc<Assoc>,
+    /// Scored candidate pools, keyed by (seed, cap, corpus identity). One pool
+    /// serves every algorithm on that seed.
+    pub pool_cache: Arc<crate::pool_cache::PoolCache>,
 }
 
 #[derive(Default)]

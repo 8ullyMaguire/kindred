@@ -44,7 +44,7 @@ where
 
 pub(crate) fn engine(state: &AppState) -> AppResult<Engine> {
     let index = state.index().ok_or(AppError::Warming)?;
-    Ok(Engine::new(state.corpus.clone(), index))
+    Ok(Engine::new(state.corpus.clone(), index).with_cache(state.pool_cache.clone()))
 }
 
 // ------------------------------------------------------------------ pages
@@ -120,17 +120,21 @@ async fn search_page(
     }
 }
 
-async fn work_page(State(state): State<SharedState>, Path(id): Path<i64>) -> Response {
+async fn work_page(
+    State(state): State<SharedState>,
+    Path(id): Path<i64>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let algo = q.get("algo").map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
+    let overrides = crate::tune::parse_overrides(q.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     let payload = blocking(state.clone(), move |s| {
         let eng = engine(s)?;
         let card = eng.card(id)?.ok_or(AppError::WorkNotFound(id))?;
         let rec = eng.recommend(
             id,
-            &RecReq {
-                n: 10,
-                pool: s.cfg.pool_cap as usize,
-                tune: s.cfg.tune.clone(),
-            },
+            &RecReq::new(10, s.cfg.pool_cap as usize, s.cfg.tune.clone())
+                .with_algo(algo.clone())
+                .with_overrides(overrides.clone()),
         )?;
         Ok(json!({
             "route": "work",
@@ -182,6 +186,10 @@ async fn recommend_page(
     }
     let n: usize = q.get("n").and_then(|v| v.parse().ok()).unwrap_or(20);
     let tune = q.get("tune").cloned().unwrap_or_else(|| state.cfg.tune.clone());
+    // ?algo= names a weight profile; &w.* overrides individual weights. Both are
+    // echoed in meta so a shared link is a reproducible experiment.
+    let algo = q.get("algo").map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
+    let overrides = crate::tune::parse_overrides(q.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     let payload = blocking(state.clone(), move |s| {
         let eng = engine(s)?;
         let id = eng
@@ -190,11 +198,9 @@ async fn recommend_page(
             .ok_or_else(|| AppError::InvalidSeed(seed_raw.clone()))?;
         let rec = eng.recommend(
             id,
-            &RecReq {
-                n: n.min(s.cfg.max_results as usize),
-                pool: s.cfg.pool_cap as usize,
-                tune,
-            },
+            &RecReq::new(n.min(s.cfg.max_results as usize), s.cfg.pool_cap as usize, tune)
+                .with_algo(algo)
+                .with_overrides(overrides),
         )?;
         Ok(json!({
             "route": "recommend",

@@ -18,6 +18,12 @@ pub struct Spec {
     pub defaults: BTreeMap<String, f64>,
     #[serde(default)]
     pub tie_break: Vec<String>,
+    /// Named algorithms: each is just a weight vector over `fields` (spec v2).
+    /// `tune::ALGORITHMS` is the server's copy; a test asserts the two agree, so a
+    /// number edited in one place and not the other fails a build rather than
+    /// quietly changing what a shared link means.
+    #[serde(default)]
+    pub algorithms: BTreeMap<String, BTreeMap<String, f64>>,
 }
 
 pub const SPEC_JSON: &str = include_str!("../rerank.spec.json");

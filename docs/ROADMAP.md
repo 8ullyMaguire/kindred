@@ -167,15 +167,15 @@ work queue.
 | A11 | co-occurrence is symmetric | **done** — `tag_edges()` unions both directions; the stored graph writes one, and the engine was reading half of it |
 | A12/A13 | head matrix at full scale, binary sidecar | **done** — 2,232-tag head (≥200 works), 1,312,494 non-zero pairs of 2,491,028 cells, dense triangle in `index-v1.json.head.bin` (10 MB), built in ONE pass over `work_tags`: 198 s and 230 s on a host running llama-server + rustc, i.e. ~3.5 min while contended. Verified against independent SQL for three pairs (Slow Burn × Slow Romance: matrix 592, SQL 592). |
 | B1 | an algorithm is a declarative spec | **exists** — `rerank.spec.json` |
-| B2 | named algorithms by objective (Together, Apart, Shelf, Fresh, Deep cut, Overlap, Canon, Serendipity) | not started |
-| B3 | the choice lives in the URL | not started |
+| B2 | named algorithms by objective (Together, Apart, Shelf, Fresh, Deep cut, Overlap, Canon, Serendipity) | **done** — eight profiles in `tune::ALGORITHMS`, mirrored in `rerank.spec.json` `algorithms` (v2) with a test that the two copies agree. Each sums to 1.0 (`validate` refuses otherwise). Live: overlap/deep-cut/canon/fresh/shelf/serendipity each reorder the same seed differently |
+| B3 | the choice lives in the URL | **done** — `?algo=` on `/recommend`, `/works/{id}`, `/path/{id}`, `/feed/seed`; `&w.signal=` overrides re-normalise and are echoed as `tune: "deep-cut*"`. Unknown name → 400 listing the known ones |
 | B4 | live tasting | **partly** — the tune panel re-ranks in the browser, parity-gated |
-| B5 | per-surface default, remembered locally | not started |
+| B5 | per-surface default, remembered locally | **partly** — the browser keeps the choice in `localStorage` (`kindred.algo`) and mirrors it into the URL; a server-side per-surface default is still the `KINDRED_TUNE` knob |
 | B6 | auto-promotion by bandit, floor n ≥ 30, CI must exclude the incumbent | not started |
 | B7 | promotion is an eval question first (holdout, CI) | **partly** — `/eval` reads the Go build's runs |
 | B8 | arena asks about the pair the algorithm is least sure of | not started (15 ratings, 201 comparisons cannot promote anything) |
 | B9 | many algorithms = many weight passes over one pool | design note |
-| B10 | cache the pool, not the ranking | not started |
+| B10 | cache the pool, not the ranking | **done, measured** — `pool_cache.rs` (16 pools, FIFO) keyed on (seed, cap, corpus). First algorithm on a seed: **403 ms**; every subsequent algorithm on the same seed: **3–4 ms** with `meta.pool_cached=true`. Raw signal values are cached unweighted, so an algorithm is a weights pass |
 | B11 | show where two algorithms disagree | not started |
 | B12 | each algorithm carries a measured budget and a kill switch | not started |
 | C1 | matrix in a binary sidecar, not JSON | **done** |

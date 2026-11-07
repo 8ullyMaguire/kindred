@@ -1,7 +1,8 @@
 <script>
   import { PRESETS, SIGNAL_LABELS, normalise } from '../lib/tune.js';
+  import { ALGOS } from '../lib/algo.js';
 
-  let { weights, spec, onChange, onPreset } = $props();
+  let { weights, spec, algo = '', onChange, onPreset, onAlgo } = $props();
 
   const sum = $derived(Object.values(weights).reduce((a, b) => a + b, 0));
 
@@ -18,6 +19,21 @@
   <h3 id="tune-heading">Tune</h3>
   <p class="hint">
     Weights are renormalised before scoring, so only their ratios matter.
+  </p>
+
+  <label class="algo">
+    <span>Algorithm</span>
+    <select value={algo} onchange={(e) => onAlgo(e.currentTarget.value)}>
+      <option value="">Default (together)</option>
+      {#each ALGOS as a}
+        <option value={a.name}>{a.label}</option>
+      {/each}
+    </select>
+  </label>
+  <p class="hint">
+    An algorithm is a weight vector, not a different ranking engine: the candidates
+    are identical and only the mix changes. The choice is kept in this browser and
+    can travel in the URL as <code>?algo=</code>.
   </p>
 
   <div class="presets">

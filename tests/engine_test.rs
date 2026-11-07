@@ -37,7 +37,7 @@ fn setup(name: &str) -> (Engine, Config) {
 fn the_seed_is_never_recommended_to_itself() {
     let (engine, _) = setup("seed-excluded");
     let out = engine
-        .recommend(1, &RecReq { n: 10, pool: 100, tune: "full".into() })
+        .recommend(1, &RecReq::new(10, 100, "full".into()))
         .unwrap();
     assert!(!out.items.is_empty(), "fixture must produce candidates");
     assert!(
@@ -50,7 +50,7 @@ fn the_seed_is_never_recommended_to_itself() {
 fn every_item_carries_evidence_and_skips_are_named() {
     let (engine, _) = setup("evidence");
     let out = engine
-        .recommend(1, &RecReq { n: 5, pool: 100, tune: "full".into() })
+        .recommend(1, &RecReq::new(5, 100, "full".into()))
         .unwrap();
     for item in &out.items {
         assert!(item.evidence.len() >= 2, "thin evidence: {:?}", item.evidence);
@@ -68,7 +68,7 @@ fn every_item_carries_evidence_and_skips_are_named() {
 #[test]
 fn two_runs_over_the_same_pool_are_identical() {
     let (engine, _) = setup("deterministic");
-    let req = RecReq { n: 10, pool: 100, tune: "full".into() };
+    let req = RecReq::new(10, 100, "full".into());
     let a = engine.recommend(1, &req).unwrap();
     let b = engine.recommend(1, &req).unwrap();
     let ids = |r: &kindred_rs::model::RecResponse| -> Vec<i64> {
@@ -85,7 +85,7 @@ fn two_runs_over_the_same_pool_are_identical() {
 fn a_lite_tune_scores_without_the_signals_it_does_not_have() {
     let (engine, _) = setup("lite");
     let out = engine
-        .recommend(1, &RecReq { n: 5, pool: 100, tune: "lite".into() })
+        .recommend(1, &RecReq::new(5, 100, "lite".into()))
         .unwrap();
     for item in &out.items {
         assert!(
@@ -100,7 +100,7 @@ fn a_lite_tune_scores_without_the_signals_it_does_not_have() {
 fn a_missing_seed_is_a_typed_error() {
     let (engine, _) = setup("missing-seed");
     let err = engine
-        .recommend(999_999, &RecReq { n: 5, pool: 100, tune: "full".into() })
+        .recommend(999_999, &RecReq::new(5, 100, "full".into()))
         .unwrap_err();
     assert_eq!(err.code(), "WORK_NOT_FOUND");
 }

@@ -72,7 +72,12 @@
   {:else if route.name === 'tag'}
     <Tag id={route.params.id} {boot} />
   {:else if route.name === 'results'}
-    <Results seed={searchParams.get('seed') || ''} tune={searchParams.get('tune') || ''} {boot} />
+    <Results
+      seed={searchParams.get('seed') || ''}
+      tune={searchParams.get('tune') || ''}
+      given={searchParams.get('algo') || ''}
+      {boot}
+    />
   {:else if route.name === 'list'}
     <ListPage {boot} />
   {:else if route.name === 'fandoms'}

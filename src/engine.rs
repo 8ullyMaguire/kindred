@@ -13,6 +13,8 @@ use crate::tune::Tune;
 pub struct Engine {
     pub corpus: Arc<Corpus>,
     pub index: Arc<Index>,
+    /// Process-wide pool cache; `None` in tests that want a cold build every time.
+    cache: Option<Arc<crate::pool_cache::PoolCache>>,
 }
 
 #[derive(Debug, Clone)]
@@ -20,16 +22,65 @@ pub struct RecReq {
     pub n: usize,
     pub pool: usize,
     pub tune: String,
+    /// `?algo=` — a named weight profile (see `tune::ALGORITHMS`). `None` keeps
+    /// the legacy `tune=` name so every existing caller behaves identically.
+    pub algo: Option<String>,
+    /// `&w.signal=value` overrides, re-normalised by `Tune::with_overrides`.
+    pub overrides: std::collections::BTreeMap<String, f64>,
+}
+
+impl RecReq {
+    pub fn new(n: usize, pool: usize, tune: String) -> Self {
+        Self {
+            n,
+            pool,
+            tune,
+            algo: None,
+            overrides: Default::default(),
+        }
+    }
+
+    pub fn with_algo(mut self, algo: Option<String>) -> Self {
+        self.algo = algo;
+        self
+    }
+
+    pub fn with_overrides(mut self, overrides: std::collections::BTreeMap<String, f64>) -> Self {
+        self.overrides = overrides;
+        self
+    }
 }
 
 impl Engine {
     pub fn new(corpus: Arc<Corpus>, index: Arc<Index>) -> Self {
-        Self { corpus, index }
+        Self {
+            corpus,
+            index,
+            cache: None,
+        }
+    }
+
+    /// Attach the process-wide pool cache. Without it every call rebuilds the
+    /// pool, which is correct but pays for the same queries on every algorithm.
+    pub fn with_cache(mut self, cache: std::sync::Arc<crate::pool_cache::PoolCache>) -> Self {
+        self.cache = Some(cache);
+        self
     }
 
     pub fn recommend(&self, seed: WorkId, req: &RecReq) -> AppResult<RecResponse> {
         let t0 = Instant::now();
-        let tune = Tune::by_name(&req.tune);
+        let mut tune = Tune::by_name(&req.tune);
+        if let Some(algo) = req.algo.as_deref() {
+            tune = Tune::by_algo(algo).ok_or_else(|| {
+                AppError::BadRequest(format!(
+                    "unknown algorithm “{algo}”; known: {}",
+                    Tune::algorithm_names().join(", ")
+                ))
+            })?;
+        }
+        let tune = tune
+            .with_overrides(&req.overrides)
+            .map_err(AppError::BadRequest)?;
         tune.validate().map_err(AppError::BadRequest)?;
 
         let seed_work = self
@@ -38,7 +89,6 @@ impl Engine {
             .ok_or(AppError::WorkNotFound(seed))?
             .clone();
 
-        let mut degraded: Vec<String> = vec!["embedding".into(), "als".into()];
 
         let mut phase = Phase::new();
         let seed_tags = self.corpus.tags_for_work(seed)?;
@@ -56,138 +106,80 @@ impl Engine {
         }
 
         let pool_cap = req.pool.max(req.n).min(5000);
-        let tag_pool = self.corpus.pool_by_tags(&rarest, seed, pool_cap as u32)?;
-        phase.mark("tag_pool");
-
-        // Neighbour tags give the pool a second hop: candidates that share the
-        // seed's neighbourhood but not a literal tag.
-        let neighbour_votes_all = self.corpus.neighbours(&rarest, 25)?;
-        phase.mark("neighbours");
-        let neighbour_tags: Vec<TagId> = neighbour_votes_all
-            .iter()
-            .filter(|(t, _)| {
-                let df = self.index.df(*t);
-                (3..=20_000).contains(&df) && !seed_ids.contains(t)
-            })
-            .take(20)
-            .map(|(t, _)| *t)
-            .collect();
-        let neighbour_pool = self
-            .corpus
-            .pool_by_tags(&neighbour_tags, seed, (pool_cap / 2).max(50) as u32)?;
-        phase.mark("neighbour_pool");
-
-        let collab = self.corpus.collab_pool(seed, 400)?;
-        phase.mark("collab");
-        if collab.is_empty() {
-            degraded.push("collab".into());
-        }
-
-        // Union preserves priority: explicit tag overlap, then co-bookmarks,
-        // then the neighbours' pool. Deduplicated by work id before any scoring.
-        let mut order: Vec<WorkId> = Vec::new();
-        let mut seen: HashSet<WorkId> = HashSet::new();
-        for (id, _) in tag_pool.iter().chain(collab.iter()).chain(neighbour_pool.iter()) {
-            if *id != seed && seen.insert(*id) {
-                order.push(*id);
-            }
-        }
-        order.truncate(pool_cap);
-
-        let collab_counts: HashMap<WorkId, u32> = collab.iter().copied().collect();
-        let votes: HashMap<TagId, u32> = neighbour_votes_all.iter().copied().collect();
-
-        let tags_by_work = self.corpus.tags_for_works(&order)?;
-        phase.mark("tags_for_works");
-        let candidates: Vec<(&WorkLite, Vec<TagId>)> = order
-            .iter()
-            .filter_map(|id| {
-                let w = self.index.work(*id)?;
-                let tags: Vec<TagId> = tags_by_work
-                    .get(id)
-                    .map(|v| {
-                        let mut t: Vec<TagId> = v.iter().map(|r| r.id).collect();
-                        t.sort_unstable();
-                        t.dedup();
-                        t
-                    })
-                    .unwrap_or_default();
-                Some((w, tags))
-            })
-            .collect();
-
-        let max_kudos = candidates.iter().map(|(w, _)| w.kudos).max().unwrap_or(0);
-        let max_ratio = candidates
-            .iter()
-            .filter(|(w, _)| w.words > 0)
-            .map(|(w, _)| w.kudos as f64 / (w.words as f64 / 1000.0))
-            .fold(0.0f64, f64::max);
-        let max_shared = candidates
-            .iter()
-            .map(|(w, _)| collab_counts.get(&w.id).copied().unwrap_or(0))
-            .max()
-            .unwrap_or(0);
-        let today = today_days();
-        if seed_work.words == 0 {
-            degraded.push("length_fit".into());
-        }
-        if max_ratio <= 0.0 {
-            degraded.push("quality".into());
-        }
-
-        let mut scored: Vec<(usize, f64, Vec<TagId>, BTreeMap<String, f64>, Vec<Evidence>)> =
-            Vec::with_capacity(candidates.len());
-        for (i, (w, tags)) in candidates.iter().enumerate() {
-            let mut components: BTreeMap<String, f64> = BTreeMap::new();
-            let mut evidence: Vec<Evidence> = Vec::new();
-
-            let mut add = |name: &'static str, raw: Option<f64>| {
-                if let Some(raw) = raw {
-                    let weight = tune.weight(name);
-                    if weight > 0.0 {
-                        components.insert(name.to_string(), raw);
-                        evidence.push(Evidence {
-                            signal: name,
-                            raw,
-                            weight,
-                            contribution: raw * weight,
-                        });
+        let pool_key = crate::pool_cache::key(
+            seed,
+            pool_cap,
+            self.index.total_works as usize,
+            self.index.corpus_max_id,
+        );
+        // A pool costs several corpus queries over up to 1,600 works; ranking it is
+        // arithmetic. Cache the pool, never the ranking: that is what makes the
+        // second algorithm on the same seed cheap, and what lets two algorithms be
+        // compared on identical candidates.
+        let cache_hit;
+        let pool: std::sync::Arc<crate::pool_cache::PoolData> =
+            match self.cache.as_ref().and_then(|c| c.get(pool_key)) {
+                Some(hit) => {
+                    cache_hit = true;
+                    hit
+                }
+                None => {
+                    cache_hit = false;
+                    let built = std::sync::Arc::new(self.pool_for(seed, &seed_ids, &rarest, pool_cap)?);
+                    if let Some(c) = self.cache.as_ref() {
+                        c.put(pool_key, std::sync::Arc::clone(&built));
                     }
+                    built
                 }
             };
-
-            add(
-                "tag_overlap",
-                signals::tag_overlap(&seed_ids, tags, |t| self.index.idf(t)),
-            );
-            add("neighbourhood", signals::neighbourhood(tags, &votes));
-            add(
-                "collab",
-                signals::collab(collab_counts.get(&w.id).copied().unwrap_or(0), max_shared),
-            );
-            add("popularity", signals::popularity(w.kudos, max_kudos));
-            add("quality", signals::quality(w.kudos, w.words, max_ratio));
-            add(
-                "recency",
-                w.updated_days
-                    .and_then(|d| signals::recency(today - d)),
-            );
-            add("length_fit", signals::length_fit(w.words, seed_work.words));
-
-            let score: f64 = evidence.iter().map(|e| e.contribution).sum();
-            scored.push((i, score, tags.clone(), components, evidence));
+        phase.mark(if cache_hit { "pool_cached" } else { "pool_built" });
+        let mut degraded: Vec<String> = pool.degraded.clone();
+        if seed_work.words == 0 && !degraded.contains(&"length_fit".to_string()) {
+            degraded.push("length_fit".into());
         }
 
-        // Ranking is by score, then by kudos, then id — a total order, so two
-        // runs over the same pool are byte-identical.
-        let mut ranked = scored;
+        // Weighting is the cheap part, and it is where an algorithm lives.
+        let mut ranked: Vec<(usize, f64, BTreeMap<String, f64>, Vec<Evidence>)> =
+            Vec::with_capacity(pool.rows.len());
+        for (i, row) in pool.rows.iter().enumerate() {
+            let mut score = 0.0;
+            let mut components: BTreeMap<String, f64> = BTreeMap::new();
+            let mut evidence: Vec<Evidence> = Vec::new();
+            // Iterate the canonical signal list, not the map: `Evidence.signal` is
+            // a &'static str, which is what keeps an evidence row from naming a
+            // signal that does not exist.
+            for name in crate::tune::SIGNALS {
+                let Some(raw) = row.raws.get(*name) else {
+                    continue;
+                };
+                let weight = tune.weight(name);
+                if weight > 0.0 {
+                    components.insert((*name).to_string(), *raw);
+                    evidence.push(Evidence {
+                        signal: name,
+                        raw: *raw,
+                        weight,
+                        contribution: raw * weight,
+                    });
+                    score += raw * weight;
+                }
+            }
+            ranked.push((i, score, components, evidence));
+        }
+
+        // Ranking is by score, then by kudos, then id — a total order, so two runs
+        // over the same pool are byte-identical.
+        let kudos_of = |i: usize| -> u64 {
+            self.index
+                .work(pool.rows[i].id)
+                .map(|w| w.kudos as u64)
+                .unwrap_or(0)
+        };
         ranked.sort_by(|a, b| {
-            let wa = candidates[a.0].0;
-            let wb = candidates[b.0].0;
             b.1.partial_cmp(&a.1)
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then(wb.kudos.cmp(&wa.kudos))
-                .then(wa.id.cmp(&wb.id))
+                .then(kudos_of(b.0).cmp(&kudos_of(a.0)))
+                .then(pool.rows[a.0].id.cmp(&pool.rows[b.0].id))
         });
         let raw_rank: HashMap<usize, usize> = ranked
             .iter()
@@ -197,7 +189,17 @@ impl Engine {
 
         let mmr_input: Vec<(usize, f64, Vec<TagId>)> = ranked
             .iter()
-            .map(|(i, score, tags, _, _)| (*i, *score, tags.clone()))
+            .map(|(i, score, _, _)| {
+                (
+                    *i,
+                    *score,
+                    pool.rows[*i]
+                        .tags
+                        .iter()
+                        .map(|t| *t as TagId)
+                        .collect::<Vec<TagId>>(),
+                )
+            })
             .collect();
         let picked = mmr::apply(mmr_input, req.n, tune.mmr_lambda, |a, b| mmr::jaccard(a, b));
 
@@ -206,23 +208,29 @@ impl Engine {
             rank_pos.insert(item.0, pos);
         }
 
-        let picked_ids: Vec<WorkId> = picked.iter().map(|i| candidates[*i].0.id).collect();
+        let picked_ids: Vec<WorkId> = picked.iter().map(|i| pool.rows[*i].id).collect();
         let summaries = self.corpus.summaries(&picked_ids)?;
+        // Only the returned works need their full tag records: the pool carries tag
+        // ids for MMR, which is all a re-rank needs.
+        let tags_by_work = self.corpus.tags_for_works(&picked_ids)?;
 
         let mut items = Vec::with_capacity(picked.len());
         for idx in picked {
-            let work = candidates[idx].0;
+            let row = &pool.rows[idx];
+            let Some(work) = self.index.work(row.id) else {
+                continue;
+            };
             let entry = &ranked[*rank_pos.get(&idx).expect("picked index is in ranked")];
             let card = card_from(
                 work,
-                tags_by_work.get(&work.id).cloned().unwrap_or_default(),
-                summaries.get(&work.id).cloned().flatten(),
+                tags_by_work.get(&row.id).cloned().unwrap_or_default(),
+                summaries.get(&row.id).cloned().flatten(),
             );
             items.push(ScoredItem {
                 card,
                 score: entry.1,
-                components: entry.3.clone(),
-                evidence: entry.4.clone(),
+                components: entry.2.clone(),
+                evidence: entry.3.clone(),
                 raw_rank: *raw_rank.get(&idx).unwrap_or(&0),
             });
         }
@@ -238,14 +246,15 @@ impl Engine {
             weights: tune.weights.clone(),
             mirror: self.index.mirror_version.clone(),
             pool: PoolMeta {
-                tag_candidates: tag_pool.len(),
-                neighbour_candidates: neighbour_pool.len(),
-                collab_candidates: collab.len(),
-                scored: candidates.len(),
+                tag_candidates: pool.tag_candidates,
+                neighbour_candidates: pool.neighbour_candidates,
+                collab_candidates: pool.collab_candidates,
+                scored: pool.rows.len(),
                 returned: items.len(),
             },
             degraded,
             took_ms: t0.elapsed().as_millis() as u64,
+            pool_cached: cache_hit,
             seed,
         };
 
@@ -254,6 +263,128 @@ impl Engine {
             seed: seed_card,
             items,
             meta,
+        })
+    }
+
+
+    /// Build the candidate pool and its raw, unweighted signal values.
+    ///
+    /// Everything expensive happens here and nothing weight-dependent does: the
+    /// signal values are a property of the corpus, so the same pool serves every
+    /// algorithm. Normalisation denominators (`max_kudos`, `max_ratio`,
+    /// `max_shared`) are computed over this pool, which is why the pool is the
+    /// cache unit and not the individual query.
+    fn pool_for(
+        &self,
+        seed: WorkId,
+        seed_ids: &[TagId],
+        rarest: &[TagId],
+        pool_cap: usize,
+    ) -> AppResult<crate::pool_cache::PoolData> {
+        let mut degraded: Vec<String> = vec!["embedding".into(), "als".into()];
+
+        let tag_pool = self.corpus.pool_by_tags(rarest, seed, pool_cap as u32)?;
+        let neighbour_votes_all = self.corpus.neighbours(rarest, 25)?;
+        let neighbour_tags: Vec<TagId> = neighbour_votes_all
+            .iter()
+            .filter(|(t, _)| {
+                let df = self.index.df(*t);
+                (3..=20_000).contains(&df) && !seed_ids.contains(t)
+            })
+            .take(20)
+            .map(|(t, _)| *t)
+            .collect();
+        let neighbour_pool = self
+            .corpus
+            .pool_by_tags(&neighbour_tags, seed, (pool_cap / 2).max(50) as u32)?;
+        let collab = self.corpus.collab_pool(seed, 400)?;
+        if collab.is_empty() {
+            degraded.push("collab".into());
+        }
+
+        // Union preserves priority: explicit tag overlap, then co-bookmarks, then
+        // the neighbours' pool. Deduplicated by work id before any scoring.
+        let mut order: Vec<WorkId> = Vec::new();
+        let mut seen: HashSet<WorkId> = HashSet::new();
+        for (id, _) in tag_pool.iter().chain(collab.iter()).chain(neighbour_pool.iter()) {
+            if *id != seed && seen.insert(*id) {
+                order.push(*id);
+            }
+        }
+        order.truncate(pool_cap);
+
+        let collab_counts: HashMap<WorkId, u32> = collab.iter().copied().collect();
+        let votes: HashMap<TagId, u32> = neighbour_votes_all.iter().copied().collect();
+
+        let tags_by_work = self.corpus.tags_for_works(&order)?;
+        let seed_work = self.index.work(seed);
+
+        let mut candidates: Vec<(&WorkLite, Vec<TagId>)> = Vec::with_capacity(order.len());
+        for id in &order {
+            let Some(w) = self.index.work(*id) else { continue };
+            let mut tags: Vec<TagId> = tags_by_work
+                .get(id)
+                .map(|v| v.iter().map(|r| r.id).collect())
+                .unwrap_or_default();
+            tags.sort_unstable();
+            tags.dedup();
+            candidates.push((w, tags));
+        }
+
+        let max_kudos = candidates.iter().map(|(w, _)| w.kudos).max().unwrap_or(0);
+        let max_ratio = candidates
+            .iter()
+            .filter(|(w, _)| w.words > 0)
+            .map(|(w, _)| w.kudos as f64 / (w.words as f64 / 1000.0))
+            .fold(0.0f64, f64::max);
+        let max_shared = candidates
+            .iter()
+            .map(|(w, _)| collab_counts.get(&w.id).copied().unwrap_or(0))
+            .max()
+            .unwrap_or(0);
+        if max_ratio <= 0.0 {
+            degraded.push("quality".into());
+        }
+        let today = today_days();
+        let seed_words = seed_work.map(|w| w.words).unwrap_or(0);
+
+        let mut rows = Vec::with_capacity(candidates.len());
+        for (w, tags) in &candidates {
+            let mut raws: BTreeMap<String, f64> = BTreeMap::new();
+            if let Some(v) = signals::tag_overlap(seed_ids, tags, |t| self.index.idf(t)) {
+                raws.insert("tag_overlap".into(), v);
+            }
+            if let Some(v) = signals::neighbourhood(tags, &votes) {
+                raws.insert("neighbourhood".into(), v);
+            }
+            if let Some(v) = signals::collab(collab_counts.get(&w.id).copied().unwrap_or(0), max_shared) {
+                raws.insert("collab".into(), v);
+            }
+            if let Some(v) = signals::popularity(w.kudos, max_kudos) {
+                raws.insert("popularity".into(), v);
+            }
+            if let Some(v) = signals::quality(w.kudos, w.words, max_ratio) {
+                raws.insert("quality".into(), v);
+            }
+            if let Some(v) = w.updated_days.and_then(|d| signals::recency(today - d)) {
+                raws.insert("recency".into(), v);
+            }
+            if let Some(v) = signals::length_fit(w.words, seed_words) {
+                raws.insert("length_fit".into(), v);
+            }
+            rows.push(crate::pool_cache::PoolRow {
+                id: w.id,
+                tags: tags.iter().map(|t| *t as i64).collect(),
+                raws,
+            });
+        }
+
+        Ok(crate::pool_cache::PoolData {
+            rows,
+            degraded,
+            tag_candidates: tag_pool.len(),
+            neighbour_candidates: neighbour_pool.len(),
+            collab_candidates: collab.len(),
         })
     }
 

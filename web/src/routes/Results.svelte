@@ -5,17 +5,24 @@
   import { DEFAULT_SPEC, rerank, resolveWeights } from '../lib/rerank.js';
   import { applyFilters, defaultFilters, languages as collectLanguages } from '../lib/filters.js';
   import { PRESETS, decodeTune, encodeTune, loadWeights, normalise, saveWeights } from '../lib/tune.js';
+  import { algoWeights, loadAlgo, saveAlgo } from '../lib/algo.js';
   import WorkBlurb from '../components/WorkBlurb.svelte';
   import TunePanel from '../components/TunePanel.svelte';
   import FilterBar from '../components/FilterBar.svelte';
 
-  let { seed, tune, boot } = $props();
+  let { seed, tune, given = '', boot } = $props();
 
   let spec = $state(DEFAULT_SPEC);
   let seedCard = $state(boot?.seed ?? null);
   let items = $state(boot?.items ?? []);
   let meta = $state(boot?.meta ?? null);
-  let weights = $state(decodeTune(tune) || loadWeights(spec) || { ...DEFAULT_SPEC.defaults });
+  let algo = $state(given || loadAlgo() || '');
+  let weights = $state(
+    decodeTune(tune) ||
+      algoWeights(spec, algo) ||
+      loadWeights(spec) ||
+      { ...DEFAULT_SPEC.defaults },
+  );
   let filters = $state(defaultFilters());
   let shown = $state(20);
   let loading = $state(!boot);
@@ -34,7 +41,7 @@
     }
     loading = true;
     try {
-      const body = await api.recommend(seed, 48);
+      const body = await api.recommend(seed, 48, 'full', algo);
       seedCard = body.seed;
       items = body.items;
       meta = body.meta;
@@ -57,6 +64,16 @@
 
   // Persist the tune and keep it in the address bar, so a shared link reproduces
   // the exact ordering without any server state.
+  // The algorithm is remembered here and kept in the URL next to the weights, so
+  // `?algo=deep-cut` is a link someone else can open and get the same order from.
+  $effect(() => {
+    saveAlgo(algo);
+    const url = new URL(window.location.href);
+    if (algo) url.searchParams.set('algo', algo);
+    else url.searchParams.delete('algo');
+    window.history.replaceState({}, '', url.href);
+  });
+
   $effect(() => {
     saveWeights(weights);
     const encoded = encodeTune(normalise(weights));
@@ -75,7 +92,16 @@
     weights = normalise(next);
   }
 
+  function pickAlgo(name) {
+    algo = name;
+    const w = algoWeights(spec, name);
+    weights = normalise(w || DEFAULT_SPEC.defaults);
+    if (!boot) load();
+  }
+
   function applyPreset(key) {
+    // A preset is a manual override of the algorithm's mix.
+    algo = '';
     weights = normalise(PRESETS[key].weights);
   }
 
@@ -182,7 +208,7 @@
       </div>
 
       <div class="results__side">
-        <TunePanel {weights} {spec} onChange={setWeights} onPreset={applyPreset} />
+        <TunePanel {weights} {spec} {algo} onChange={setWeights} onPreset={applyPreset} onAlgo={pickAlgo} />
         <FilterBar {filters} languages={langs} onChange={(next) => (filters = next)} />
       </div>
     </div>

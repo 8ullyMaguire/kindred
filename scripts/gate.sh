@@ -176,6 +176,27 @@ has "$rep" 'different shelf' && ok "repel labels the different-shelf case" || ba
 fb=$(body "$BASE/neighbours?tag=harry%20potter%20-%20j.%20k.%20rowling&mode=repel")
 has "$fb" 'type&quot;:&quot;' && ok "fandom seed rows declare their kind" || bad "fandom seed: rows carry no kind"
 
+# W3: algorithms are weight profiles selected by URL. Two must differ on the same
+# seed (a name that changes nothing is a lie in a menu), and the default must not
+# have moved for a pinned seed.
+a1=$(body "$BASE/api/v1/recommend?seed=ao3_work:30788489&n=3")
+a2=$(body "$BASE/api/v1/recommend?seed=ao3_work:30788489&n=3&algo=overlap")
+a3=$(body "$BASE/api/v1/recommend?seed=ao3_work:30788489&n=3&algo=canon")
+# Item ids only: a bare `"id"` grep also catches the seed and evidence rows, which
+# is how the first version of this check compared two identical seed ids and called
+# canon "the default order".
+ids3() { printf '%s' "$1" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(",".join(str(i["id"]) for i in d["items"][:3]))'; }
+[ "$(ids3 "$a1")" != "$(ids3 "$a2")" ] && ok "algorithms change the ranking (overlap differs from default)" || bad "algo=overlap returned the default order"
+[ "$(ids3 "$a1")" != "$(ids3 "$a3")" ] && ok "algorithms change the ranking (canon differs from default)" || bad "algo=canon returned the default order"
+has "$a1" '"tune":"full"' && ok "default tune unchanged for a pinned seed" || bad "default tune moved"
+has "$a2" '"tune":"overlap"' && ok "the chosen algorithm is named in meta" || bad "meta does not name the algorithm"
+has "$a2" '"pool_cached":true' && ok "a second algorithm reuses the cached pool" || bad "pool cache did not hit"
+a4=$(body "$BASE/api/v1/recommend?seed=ao3_work:30788489&n=3&algo=deep-cut&w.popularity=0.5")
+has "$a4" '"tune":"deep-cut*"' && ok "per-weight overrides apply to a named algorithm" || bad "w. override did not apply"
+a5=$(body "$BASE/api/v1/recommend?seed=ao3_work:30788489&n=3&algo=nonsense")
+has "$a5" 'unknown algorithm' && ok "an unknown algorithm is refused with the known names" || bad "unknown algorithm was not refused"
+has "$a5" 'together, overlap, apart' && ok "the refusal lists the algorithms" || bad "refusal does not list them"
+
 au=$(body "$BASE/author?q=The_Dark_Wolf_Shiro")
 [ "$(cnt "$au" 'work blurb')" -ge 1 ] && ok "author page returns works" || bad "author page returned no works"
 

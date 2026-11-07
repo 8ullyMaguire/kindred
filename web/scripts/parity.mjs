@@ -37,8 +37,37 @@ for (const [i, fixture] of doc.pools.entries()) {
   checked += 1;
 }
 
+// Named algorithms are weight vectors in the spec, so the browser must land on the
+// same order when handed one. This is what makes ?algo= a URL you can share and
+// re-rank client-side without the server agreeing to be trusted.
+let algoChecked = 0;
+for (const testCase of doc.algorithm_cases ?? []) {
+  const weights = doc.spec.algorithms[testCase.algo];
+  if (!weights) {
+    failed += 1;
+    console.error(`parity: algorithm ${testCase.algo} is in the fixtures but not the spec`);
+    continue;
+  }
+  const out = rerank(testCase.pool, doc.spec, weights);
+  const ids = out.map((item) => item.id);
+  const scores = out.map((item) => item.rerank_score);
+  const idsOk = JSON.stringify(ids) === JSON.stringify(testCase.ids);
+  const scoresOk =
+    scores.length === testCase.scores.length &&
+    scores.every((s, j) => Math.abs(s - testCase.scores[j]) < 1e-9);
+  if (!idsOk || !scoresOk) {
+    failed += 1;
+    console.error(
+      `parity: algorithm ${testCase.algo} drifted (ids ${idsOk ? 'ok' : 'DIFF'}, scores ${scoresOk ? 'ok' : 'DIFF'})`,
+    );
+  }
+  algoChecked += 1;
+}
+
 if (failed) {
-  console.error(`parity FAILED: ${failed} of ${checked} pools`);
+  console.error(`parity FAILED: ${failed} mismatches over ${checked} pools + ${algoChecked} algorithm cases`);
   process.exit(1);
 }
-console.log(`parity ok: ${checked} pools, spec version ${doc.spec.version}`);
+console.log(
+  `parity ok: ${checked} pools, ${algoChecked} algorithm cases, spec version ${doc.spec.version}`,
+);

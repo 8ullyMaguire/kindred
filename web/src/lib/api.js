@@ -39,8 +39,11 @@ export const api = {
   tags: (q, limit = 20) => get(`/api/v1/tags?q=${encodeURIComponent(q)}&limit=${limit}`),
   fandoms: (limit = 500) => get(`/api/v1/fandoms?limit=${limit}`),
   search: (q, limit = 50) => get(`/api/v1/search?q=${encodeURIComponent(q)}&limit=${limit}`),
-  recommend: (seed, n = 24, tune = 'full') =>
-    get(`/api/v1/recommend?seed=${encodeURIComponent(seed)}&n=${n}&tune=${tune}`),
+  recommend: (seed, n = 24, tune = 'full', algo = '') =>
+    get(
+      `/api/v1/recommend?seed=${encodeURIComponent(seed)}&n=${n}&tune=${tune}` +
+        (algo ? `&algo=${encodeURIComponent(algo)}` : ''),
+    ),
   rerank: (pool, weights, spec) => post('/api/v1/rerank', { pool, weights, spec }),
   spec: () => get('/api/v1/rerank/spec'),
 };

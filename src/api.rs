@@ -63,7 +63,9 @@ where
 
 fn engine(state: &AppState) -> AppResult<Engine> {
     let index = state.index().ok_or(AppError::Warming)?;
-    Ok(Engine::new(state.corpus.clone(), index))
+    // One constructor for pages and API alike: a pool built by a page must be
+    // reusable by an API call on the same seed, and vice versa.
+    Ok(Engine::new(state.corpus.clone(), index).with_cache(state.pool_cache.clone()))
 }
 
 
@@ -350,7 +352,9 @@ async fn recommend(
     let n: usize = q.get("n").and_then(|v| v.parse().ok()).unwrap_or(20);
     let pool: usize = q.get("pool").and_then(|v| v.parse().ok()).unwrap_or(state.cfg.pool_cap as usize);
     let tune = q.get("tune").cloned().unwrap_or_else(|| state.cfg.tune.clone());
-    recommend_inner(state, headers, seed_raw, n, pool, tune).await
+    let algo = q.get("algo").map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
+    let overrides = crate::tune::parse_overrides(q.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    recommend_inner(state, headers, seed_raw, n, pool, tune, algo, overrides).await
 }
 
 async fn recommend_post(
@@ -373,7 +377,21 @@ async fn recommend_post(
         .and_then(|v| v.as_str())
         .unwrap_or(&state.cfg.tune)
         .to_string();
-    recommend_inner(state, headers, seed_raw, n, pool, tune).await
+    let algo = body
+        .get("algo")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let overrides: std::collections::BTreeMap<String, f64> = body
+        .get("w")
+        .and_then(|v| v.as_object())
+        .map(|o| {
+            o.iter()
+                .filter_map(|(k, v)| v.as_f64().map(|x| (k.clone(), x)))
+                .collect()
+        })
+        .unwrap_or_default();
+    recommend_inner(state, headers, seed_raw, n, pool, tune, algo, overrides).await
 }
 
 async fn recommend_inner(
@@ -383,6 +401,8 @@ async fn recommend_inner(
     n: usize,
     pool: usize,
     tune: String,
+    algo: Option<String>,
+    overrides: std::collections::BTreeMap<String, f64>,
 ) -> AppResult<Response> {
     let key = client_key(&headers);
     let limit = state.limiter.check(&key);
@@ -409,15 +429,15 @@ async fn recommend_inner(
         tune = state.cfg.tune.clone();
     }
     let tune_for_work = tune.clone();
+    let algo_for_work = algo.clone();
+    let overrides_for_work = overrides.clone();
     let resp = blocking(state.clone(), move |s| {
         let eng = engine(s)?;
         eng.recommend(
             seed,
-            &RecReq {
-                n,
-                pool,
-                tune: tune_for_work,
-            },
+            &RecReq::new(n, pool, tune_for_work)
+                .with_algo(algo_for_work)
+                .with_overrides(overrides_for_work),
         )
     })
     .await?;

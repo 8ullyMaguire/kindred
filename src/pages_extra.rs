@@ -660,6 +660,8 @@ async fn path_page(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let steps: usize = q.get("steps").and_then(|v| v.parse().ok()).unwrap_or(8).clamp(1, 12);
+    let algo = q.get("algo").map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
+    let overrides = crate::tune::parse_overrides(q.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     let payload = blocking(state.clone(), move |s| {
         let eng = engine(s)?;
         let mut boot = list_boot(
@@ -683,7 +685,9 @@ async fn path_page(
         for step in 1..=steps {
             let rec = match eng.recommend(
                 current,
-                &RecReq { n: 3, pool: 200, tune: s.cfg.tune.clone() },
+                &RecReq::new(3, 200, s.cfg.tune.clone())
+                    .with_algo(algo.clone())
+                    .with_overrides(overrides.clone()),
             ) {
                 Ok(r) => r,
                 Err(_) => break,
@@ -881,6 +885,8 @@ async fn feed_seed(
 ) -> Response {
     let seed_raw = q.get("seed").cloned().unwrap_or_default();
     let n: usize = q.get("n").and_then(|v| v.parse().ok()).unwrap_or(20).clamp(1, 50);
+    let algo = q.get("algo").map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
+    let overrides = crate::tune::parse_overrides(q.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     let seed_for_work = seed_raw.clone();
     let payload = blocking(state.clone(), move |s| {
         let eng = engine(s)?;
@@ -890,7 +896,9 @@ async fn feed_seed(
             .ok_or_else(|| AppError::InvalidSeed(seed_for_work.clone()))?;
         let rec = eng.recommend(
             id,
-            &RecReq { n, pool: s.cfg.pool_cap as usize, tune: s.cfg.tune.clone() },
+            &RecReq::new(n, s.cfg.pool_cap as usize, s.cfg.tune.clone())
+                .with_algo(algo.clone())
+                .with_overrides(overrides.clone()),
         )?;
         let cards: Vec<WorkCard> = rec.items.into_iter().map(|i| i.card).collect();
         Ok((rec.seed.title.clone(), cards))

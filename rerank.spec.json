@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "fields": [
     "tag_overlap",
     "neighbourhood",
@@ -22,5 +22,79 @@
     "recency": 0.09,
     "length_fit": 0.08
   },
-  "tie_break": ["score", "kudos", "id"]
+  "tie_break": ["score", "kudos", "id"],
+  "algorithms": {
+    "together": {
+      "tag_overlap": 0.26,
+      "neighbourhood": 0.2,
+      "collab": 0.16,
+      "popularity": 0.12,
+      "quality": 0.09,
+      "recency": 0.09,
+      "length_fit": 0.08
+    },
+    "overlap": {
+      "tag_overlap": 0.5,
+      "neighbourhood": 0.25,
+      "quality": 0.1,
+      "collab": 0.08,
+      "popularity": 0.04,
+      "recency": 0.02,
+      "length_fit": 0.01
+    },
+    "apart": {
+      "collab": 0.35,
+      "neighbourhood": 0.3,
+      "quality": 0.15,
+      "length_fit": 0.1,
+      "recency": 0.05,
+      "popularity": 0.05,
+      "tag_overlap": 0.0
+    },
+    "shelf": {
+      "popularity": 0.35,
+      "quality": 0.22,
+      "tag_overlap": 0.15,
+      "neighbourhood": 0.1,
+      "collab": 0.1,
+      "recency": 0.05,
+      "length_fit": 0.03
+    },
+    "fresh": {
+      "recency": 0.45,
+      "tag_overlap": 0.2,
+      "quality": 0.15,
+      "length_fit": 0.1,
+      "collab": 0.05,
+      "popularity": 0.03,
+      "neighbourhood": 0.02
+    },
+    "deep-cut": {
+      "quality": 0.3,
+      "tag_overlap": 0.25,
+      "collab": 0.18,
+      "neighbourhood": 0.1,
+      "length_fit": 0.1,
+      "recency": 0.05,
+      "popularity": 0.02
+    },
+    "canon": {
+      "popularity": 0.35,
+      "quality": 0.3,
+      "collab": 0.15,
+      "tag_overlap": 0.1,
+      "recency": 0.05,
+      "length_fit": 0.03,
+      "neighbourhood": 0.02
+    },
+    "serendipity": {
+      "neighbourhood": 0.4,
+      "collab": 0.2,
+      "recency": 0.15,
+      "quality": 0.1,
+      "tag_overlap": 0.08,
+      "popularity": 0.04,
+      "length_fit": 0.03
+    }
+  }
 }
