@@ -161,3 +161,33 @@ brainstorm asked for.
   429s are now reported and excluded; other non-2xx still fail the run. Measured after
   the fix: `p50 4 ms, p95 204 ms, p99 292 ms, max 351 ms, 106×200, 14×429, 0 other
   non-2xx, RSS 223 MB` → LOAD PASS.
+
+## Next — the mirror is live (SPEC §6c, ROADMAP I1–I8)
+
+**The measurement that reframed it**, taken 2026-11-07 before any code was written:
+
+```
+ls -lh ~/kindling-data/ao3_metadata.db      → 1.9G, mtime Nov 7 12:45 (today)
+sudo lsof ~/kindling-data/ao3_metadata.db   → python 2357984 3ur (kindling, read-write)
+                                               kindred-rs 2374580 3rr (read-only)
+crontab -l | grep -i kindl                  → (nothing)
+```
+
+The corpus has always been live — `kindling` (Python/Flask, `kindling.service`, :8082)
+writes it. `kindred-rs` was the frozen half: `Index::load` once at startup, `Corpus` pool
+opened once per process, nothing that notices a new row. So the work, in order:
+
+1. **I2 reload** — rebuild the `Index` *and* reopen the `Corpus` pool (a POSIX rename does
+   not move an open descriptor), swap both behind one `Arc`. This is worth more than any
+   harvesting code.
+2. **I3 stable version** — trigger on a version (`max(updated_at)` + count) that repeats
+   across two reads, so a mid-harvest WAL is never read as a state.
+3. **I4 budget** — log `reload_ms`; a reload builds 48 MB of index + 10 MB of head on a
+   host that swaps, so it is rate-limited and never blocks a request.
+4. **I5 freshness** — `stale: true` + `age_days` in `/api/v1/mirror/status`; the field
+   exists, the condition does not.
+5. **I6 the actual harvest gap** — nothing schedules kindling; `api.py` says it itself
+   ("the cron is a mirror endpoint nobody checks"). May be one scheduler line.
+
+I1 (who owns the write) and the shared-component extraction (docs/SHARED-COMPONENTS.md)
+are owner decisions and are written up rather than started.

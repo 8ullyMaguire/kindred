@@ -436,3 +436,51 @@ refused — with what the work actually is).
 | **R4** constrained surprise, **R5** precomputed lists | Both are build-time jobs over the corpus; R5 is the one that makes the home page alive without a seed. |
 | **R8** limiter coverage | `/works/{id}` and the HTML `/recommend` are unguarded while `/api/v1/recommend` is limited. Small, but it changes behaviour under load, so it wants the load test in the same change. |
 | **R19–R24** | WCAG AA with a CI check, landing-page explanations, feeds for computed lists, `/stats`, the daily pick, "read the room". Each is independent; R19 is the one with a compliance edge and should go first. |
+
+## P2 — live mirror, from SPEC §6c
+
+**The finding that reframed this section.** The mirror was documented as a fixed
+snapshot. Measured 2026-11-07: it is 1.9 GB with an mtime of *today*, a 0-byte WAL
+checkpointed at 12:45, and a Python writer holding it open read-write
+(`lsof`: `python 2357984 3ur`, gunicorn `kindling:create_app()` on 127.0.0.1:8082,
+unit `kindling.service`) beside `kindred-rs 2374580 3rr`. The corpus has been live for
+as long as anyone has been reading it. The port's *view* was frozen: `Index::load` runs
+once at startup and the `Corpus` pool is opened once per process, so a harvest that
+happens after boot is invisible until a restart. That is the gap, and it is the port's
+gap, not the harvester's.
+
+| id | row | why it is a row rather than an assumption | check it will need |
+| --- | --- | --- | --- |
+| I1 | **the one-writer decision**: kindling keeps writing the mirror, or the port takes over | the mirror must have exactly one writer — two writers of one SQLite file lose data. A port-side ingest is a *takeover* (kindling's harvester stops), never an addition. Owner decision, not engineering | whichever way it goes, `lsof` during a harvest shows exactly one writer handle on the file |
+| I2 | **reload without restart**: rebuild `Index`, reopen the `Corpus` pool, swap both behind one `Arc` | measured: the mirror moved today and no served page did; also, a rename does not move an open descriptor, so rebuilding the index over the *old* pool would report the new version and serve the old rows | change the mirror under a running server; assert both `/api/v1/mirror/status` version **and** a page body move, with no restart |
+| I3 | reload only on a **stable** version (same `max(updated_at)` + count on two reads N seconds apart) | a WAL writer means a reader can catch a half-applied harvest; reloading on first sight is reloading on a torn state | start a harvest mid-run; assert no reload fires until the version repeats |
+| I4 | budgeted reload: measure the index build, cap how often it may run, and serve the old corpus while it builds | 48 MB index + 10 MB head on a host that already swaps; an unbudgeted reload is a latency cliff every harvest | log `reload_ms`; assert p95 during a reload stays inside the load test's stated rule |
+| I5 | freshness as a first-class output: `age_days` + `stale` in `/api/v1/mirror/status`, version in every page's meta | "when was this true?" is the first question a live corpus raises, and the answer must not require a shell | backdate the mirror file; assert `stale: true` and the age, not just a 200 |
+| I6 | the harvest gap: nothing schedules kindling (`crontab -l` has no entry; `api.py` notes "the cron is a mirror endpoint nobody checks") | the corpus is live only when a human runs a harvest — that is the actual "scraping over time" gap, and it may be one cron line rather than a new subsystem | `/api/v1/mirror/status` age must fall after a scheduled run; a stale age with a green scheduler is the failure |
+| I7 | deletions are recorded, not dropped | a recommendation pointing at a work AO3 deleted is a 404 with extra steps | ingest-side concern (I1); until then assert `/works/{id}` degrades gracefully for a row that vanishes |
+| I8 | the load test and the backup drill learn about versions | "warm once" described one snapshot; with a moving mirror it is "warm once per version", and a drill must name the version it restored | a run that swaps the mirror mid-measurement reports which version each response came from |
+
+Rows I2–I5 are the port's work and can be done without deciding I1. I1 and I6 are the
+owner's, and I6 may be a single scheduler line.
+
+## P2 — shared components (estate), see docs/SHARED-COMPONENTS.md
+
+Owner direction 2026-11-07: share functionality between darkhold, ficnexus, ascend and
+kindred. The inventory and the boundaries live in `docs/SHARED-COMPONENTS.md`; these
+are the kindred-side rows, ordered by what unblocks the live mirror first.
+
+| id | row | donor | note |
+| --- | --- | --- | --- |
+| C1 | use ficnexus's `crates/scrapers` AO3 parser for ingest | ficnexus | two parsers of one archive drift silently; kindred passes a metadata-only mode. **This is the highest-value sharing in the estate** |
+| C2 | adopt `polaris-core` for the `/api/v1` error envelope and cursor paging | polaris-core 0.2.0 | kindred's `src/error.rs` is already the same shape; adopting is a delete |
+| C3 | kindred's `eval.rs` calls `polaris-eval` for recall@k, and contributes the paired bootstrap + NO-VERDICT rule back | polaris-eval | the estate then has one decision rule instead of one per product |
+| C4 | extract `polaris-assoc` (lift, NPMI, G², shrinkage, under-powered) | kindred | pure functions over counts; tests move verbatim, as `polaris-eval` moved out of darkhold |
+| C5 | extract `polaris-rank` (MMR + declarative weight profiles) | kindred | profiles stay data (JSON) and stay mirrored in each frontend for parity |
+| C6 | extract `polaris-rating` (Glicko-2, pinned to Glickman's example) | kindred | darkhold's vote store is the consumer; kindred's remains refused (W6) |
+| C7 | extract `polaris-limits` and `polaris-http` (token bucket; weak ETag + security headers) | ficnexus, kindred | the two smallest and most duplicated pieces |
+| C8 | `@polaris/ui` from darkhold's Svelte components | darkhold | start with `ClampedText` + `Combobox`; per-site palettes stay (ADR 0002) |
+
+The dependency budget is part of the design: kindred links `serde`/`axum`-shaped
+crates only. A shared crate that drags in `sqlx`/`tokio-postgres` is available to the
+other three and not to kindred, and saying so here stops that being discovered in a
+broken build.

@@ -30,8 +30,12 @@ own, so a reader who knows AO3 can use it without learning a new interface.
 
 ## 3. Non-goals (explicitly not shipping in P0)
 
-- No ingest, crawl, harvest, or any write to the corpus. The web tier is
-  read-only; the only writable state is an optional feedback table.
+- ~~No ingest, crawl, harvest, or any write to the corpus.~~ **Reversed as a
+  direction on 2026-11-07 (§6c): the mirror becomes live.** What survives from
+  this bullet is the part that mattered: **the web tier stays read-only** and no
+  request path may reach the network. Ingest is a separate process with its own
+  database handle; it never adds a listener, a thread in the request path, or a
+  wait into a page load.
 - No accounts, no login, no OAuth, no AO3 scraping on any request path.
 - No embeddings/ALS/themes/seasons/shelf in P0. When absent they are named in
   `meta.degraded`; they are not silently scored zero.
@@ -44,7 +48,10 @@ own, so a reader who knows AO3 can use it without learning a new interface.
 ## 4. Constraints
 
 - Corpus schema is fixed by the mirror (see `corpus.rs` doc comment); the port
-  may not migrate it.
+  may not migrate it. **The content is no longer fixed** — §6c makes the mirror
+  live, and the distinction is the whole compatibility rule: rows arrive and
+  change, tables and columns do not. A harvester that wants a new column adds it
+  additively in its own release, and the port keeps reading the columns it knows.
 - Deploy host: thinkcentre. Bundle to `/home/alvaro/kindred-rs-web`, binary to
   `/usr/local/bin/kindred-rs`, listen `127.0.0.1:8030`, nginx `8031`.
   The production route (`kindred.polarisocial.xyz` → 8009 → 8019) is untouched
@@ -201,6 +208,75 @@ no aggregated metrics and no alerting (R5).
 `<div id="ssr">` inside the `#app` mount point and the SPA replaces it on hydration;
 the gate asserts page content over plain `curl`, and the browser check reports
 `blurbs=20` with `ssr-marker=0`.
+
+## 6c. The mirror is live
+
+**Measured before this section was written (2026-11-07, thinkcentre):**
+
+```
+ls -lh ~/kindling-data/ao3_metadata.db          → 1.9G, mtime Nov 7 12:45 (today)
+ls -lh ~/kindling-data/ao3_metadata.db-wal      → 0 bytes (checkpointed 12:45)
+sudo lsof ~/kindling-data/ao3_metadata.db       → python 2357984 alvaro 3ur  (read+write)
+                                                  python 2368449, 2368451     (2 gunicorn workers)
+                                                  kindred-rs 2374580 3rr      (read-only)
+cmdline                                         → gunicorn kindling:create_app() 127.0.0.1:8082
+cwd                                             → /personal/documents/code/python/ao3/kindling
+crontab -l | grep -i kindl                      → (nothing)
+```
+
+So the premise this document was written on — *"the mirror is a fixed snapshot, and
+nothing writes it"* — was never true of the file. It was true of the **port**. The
+mirror has a writer: **kindling**, a Python/Flask app with a gunicorn master and two
+workers, running as the user unit `kindling.service`. `kindred-rs` has always read a
+database that another process updates; what it has never done is *notice*.
+
+Three consequences, and they are the whole of this section:
+
+1. **Exactly one writer, and it is not the port.** The mission's rule for
+   `kindred.db` ("never run two writers, not even briefly") applies to the mirror for
+   the same reason: two writers of one SQLite file is a way to lose data, not a way to
+   double throughput. kindling writes; `kindred-rs` reads. Any port-side ingest is a
+   *takeover* — kindling stops, kindred starts — never an addition. That is an owner
+   decision (ROADMAP I1), not an implementation detail.
+2. **Freshness is the port's job, because it is the port's gap.** The mirror moved
+   today; the served index did not, because `Index::load` runs once at startup and the
+   `Corpus` pool is opened once per process. A harvest that no reader can see is
+   indistinguishable from no harvest at all. Reload (I2) is therefore the first row of
+   the live-mirror programme, and it is worth more than any new harvesting code.
+3. **A POSIX rename does not move an open descriptor.** The `Corpus` holds a pool of
+   read-only connections (measured: `SQLITE_OPEN_READ_ONLY`, `query_only=ON`,
+   `busy_timeout=5000` — **not** `immutable=1`, so a live writer beside it is already
+   legal). If a future swap renames a new file over the mirror, those connections keep
+   reading the old inode: the version string would move and the content would not. The
+   reload must replace the `Corpus` and the `Index` together, behind one `Arc`.
+
+**The design the port commits to.**
+
+- **Read what is there, at the moment it is there.** No ingest code in the request
+  path; no network call from a page load. The reader's wait is bounded by the reload,
+  not by archiveofourown.org.
+- **A reload is atomic from a request's point of view.** Build the next `Index` while
+  serving the current one; swap the `Arc` when it is complete; a request either sees
+  the whole old corpus or the whole new one. `meta.mirror` names which.
+- **Freshness is an output, not a hope.** `/api/v1/mirror/status` reports
+  `max_updated` and `age_days` (it already does); every page's meta carries the mirror
+  version; and a mirror older than a stated interval is a *named* condition
+  (`stale: true` with the age), never silence and never a zero.
+- **A write in flight is not a new version.** kindling's WAL means a reader can see a
+  half-applied harvest. The mirror version is `max(updated_at)` plus a work count, and
+  the reload triggers on a *stable* version (same value on two reads N seconds apart),
+  not on the first change it notices.
+- **AO3 being down is the normal case.** It is down as this is written. Harvesting
+  continuity is kindling's problem until I1 says otherwise; what the port must do is
+  stay correct and honest while the number stops moving — which is what the age field
+  and the `stale` condition are for.
+
+**What this costs, stated.** A reload builds a 48 MB index plus a 10 MB head matrix;
+on this host that is tens of seconds of CPU, so it is scheduled and rate-limited, not
+per-request. The ETag validator is keyed on the mirror version, so every page cache
+invalidates once per harvest instead of never — correct, and it means the reload and
+the cache are the same event. The backup drill must name which version it restored,
+because "the same bytes" now has a second axis.
 
 ## 7. Success criteria (measurable)
 
