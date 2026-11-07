@@ -34,6 +34,15 @@ resident. Warm is sub-second; the first request after eviction pays random I/O
 (see `tags_for_works` in the phase log). Fixes, in order of value: precompute the
 tag graph/embedder (P2), or give the box enough RAM to hold 2 GB of page cache.
 
+## Not verified
+
+- **Client hydration in a real browser.** The bundle builds clean, both assets
+  serve 200 with immutable caching, and the `data-boot` payload parses (20
+  items). The browser tool's daemon timed out on every navigation from this
+  host, so no screenshot or console-error check exists yet. Add it as the first
+  check of the P1 work: load `/recommend?…`, assert `li.work.blurb` count > 0
+  AFTER hydration and zero console errors.
+
 ## What is NOT done (and therefore the cutover is not done)
 
 1. **P1 routes** the Go app serves and this port does not: `/neighbours`,
