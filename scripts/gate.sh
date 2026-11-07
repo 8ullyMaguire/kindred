@@ -347,7 +347,10 @@ if [ -n "$rss" ] && [ "$rss" != "[not set]" ]; then
   mib=$((rss/1024/1024))
   if [ "$mib" -lt 512 ]; then ok "rss ${mib} MiB"; else bad "rss ${mib} MiB over 512"; fi
 else
-  note "memory not measured here"
+  # RSS is measured by the load test now (it reads /proc/<pid>/status of the port
+  # owner). Saying "not measured" here would be a second, weaker answer to the same
+  # question, so this line points at the check that actually measured it.
+  note "rss is measured by the load test below"
   skip=$((skip+1))
 fi
 
