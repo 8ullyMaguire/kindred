@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use crate::api::SharedState;
 use crate::engine::{card_from, Engine, RecReq};
 use crate::error::{AppError, AppResult};
-use crate::model::{display_tag_name, TagId, WorkCard, WorkFull};
+use crate::model::{display_tag_name, TagId, WorkCard, WorkFull, WorkId};
 use crate::pages::{blocking, cards_to_ssr, engine, error_page, esc, render};
 use crate::AppState;
 
@@ -20,6 +20,7 @@ use crate::AppState;
 pub fn router() -> Router<SharedState> {
     Router::new()
         .route("/neighbours", get(neighbours_page))
+        .route("/disagree", get(disagree_page))
         .route("/underrated", get(underrated_page))
         .route("/surprise", get(surprise_page))
         .route("/path/{id}", get(path_page))
@@ -127,6 +128,126 @@ fn no_state() -> String {
     "This page reads the recommender's own state (votes, eval runs, tag families), \
      which is not configured on this server. The mirror pages still work."
         .to_string()
+}
+
+
+// ------------------------------------------------------------------- disagree
+//
+// Two algorithms, one seed, one screen: where do they disagree, and by how much.
+//
+// This is the honest form of "pick an algorithm": the menus say what each one is
+// for, and this page shows what the choice actually costs on the work you are
+// looking at. A rank gap of 30 on one work is a design decision moving; a gap of 2
+// is noise with a label.
+async fn disagree_page(
+    State(state): State<SharedState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let seed_raw = q.get("seed").cloned().unwrap_or_default();
+    let a_name = q
+        .get("a")
+        .cloned()
+        .unwrap_or_else(|| "overlap".to_string());
+    let b_name = q
+        .get("b")
+        .cloned()
+        .unwrap_or_else(|| "canon".to_string());
+    let n: usize = q.get("n").and_then(|v| v.parse().ok()).unwrap_or(40).clamp(5, 100);
+
+    let payload = blocking(state.clone(), move |s| {
+        let eng = engine(s)?;
+        let mut boot = list_boot(
+            "disagree",
+            "Where two algorithms disagree",
+            "Both lists come from the same candidate pool, so every difference here \
+             is the weights doing the talking — not a different set of works.",
+        );
+        if seed_raw.trim().is_empty() {
+            boot["note"] = json!("Name a work to compare two algorithms on it.");
+            return Ok(boot);
+        }
+        let id = eng
+            .index
+            .work_for_url_or_id(&seed_raw)
+            .ok_or_else(|| AppError::InvalidSeed(seed_raw.clone()))?;
+
+        let run = |algo: &str| -> AppResult<Vec<(WorkId, String)>> {
+            let req = RecReq::new(n, s.cfg.pool_cap as usize, s.cfg.tune.clone())
+                .with_algo(Some(algo.to_string()));
+            let rec = eng.recommend(id, &req)?;
+            Ok(rec
+                .items
+                .iter()
+                .map(|i| (i.card.id, i.card.title.clone()))
+                .collect())
+        };
+        let list_a = run(&a_name)?;
+        let list_b = run(&b_name)?;
+
+        let mut rank_a: HashMap<WorkId, usize> = HashMap::new();
+        let mut rank_b: HashMap<WorkId, usize> = HashMap::new();
+        let mut titles: HashMap<WorkId, String> = HashMap::new();
+        for (i, (w, t)) in list_a.iter().enumerate() {
+            rank_a.insert(*w, i + 1);
+            titles.insert(*w, t.clone());
+        }
+        for (i, (w, t)) in list_b.iter().enumerate() {
+            rank_b.insert(*w, i + 1);
+            titles.insert(*w, t.clone());
+        }
+
+        // A work in one list and not the other is the strongest disagreement there
+        // is: it is not a rank shift, it is a different recommendation.
+        let mut rows: Vec<(i64, WorkId, usize, usize)> = Vec::new();
+        let mut seen: HashSet<WorkId> = HashSet::new();
+        for (w, _) in list_a.iter().chain(list_b.iter()) {
+            if !seen.insert(*w) {
+                continue;
+            }
+            let ra = rank_a.get(w).copied().unwrap_or(0);
+            let rb = rank_b.get(w).copied().unwrap_or(0);
+            let gap = ra as i64 - rb as i64;
+            rows.push((gap.abs(), *w, ra, rb));
+        }
+        rows.sort_by(|x, y| y.0.cmp(&x.0).then(y.2.min(y.3).cmp(&x.2.min(x.3))));
+        rows.truncate(n);
+
+        let blocks: Vec<Value> = vec![json!({
+            "heading": format!("{a_name} vs {b_name}"),
+            "rows": rows.iter().map(|(_, w, ra, rb)| {
+                let title = titles.get(w).cloned().unwrap_or_else(|| format!("work {w}"));
+                let pos = |r: usize| if r == 0 { "absent".to_string() } else { format!("#{r}") };
+                json!({
+                    "label": title,
+                    "href": format!("/works/{w}"),
+                    "note": format!("{a_name} {} · {b_name} {} · gap {}", pos(*ra), pos(*rb), (*ra as i64 - *rb as i64).abs()),
+                    "value": (*ra as i64 - *rb as i64).abs(),
+                })
+            }).collect::<Vec<Value>>(),
+        })];
+        let only_a = rank_a.keys().filter(|w| !rank_b.contains_key(*w)).count();
+        let only_b = rank_b.keys().filter(|w| !rank_a.contains_key(*w)).count();
+        boot["blocks"] = json!(blocks);
+        boot["meta"] = json!({
+            "seed": id,
+            "a": a_name,
+            "b": b_name,
+            "n": n,
+            "only_in_a": only_a,
+            "only_in_b": only_b,
+            "shared": rank_a.keys().filter(|w| rank_b.contains_key(*w)).count(),
+        });
+        Ok(boot)
+    })
+    .await;
+
+    match payload {
+        Ok(boot) => {
+            let ssr = blocks_ssr(&boot["blocks"]);
+            render(&state, "Algorithm disagreement — Kindred", &boot, &ssr)
+        }
+        Err(e) => error_page(&state, e),
+    }
 }
 
 // ------------------------------------------------------------------ neighbours
@@ -1256,6 +1377,53 @@ async fn rank_json(State(state): State<SharedState>, Path(id): Path<i64>) -> Res
 
 // ------------------------------------------------------------------ eval, mirror
 
+/// Runs written by `kindred eval`, newest first. Absent directory is a normal state
+/// (nobody has measured yet), not an error.
+fn offline_eval_runs(limit: usize) -> Vec<Value> {
+    let dir = std::env::var("KINDRED_EVAL_RUNS")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| {
+            std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
+                .join(".cache/kindred-rs/eval-runs")
+        });
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<_> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().map(|x| x == "json").unwrap_or(false))
+        .collect();
+    files.sort();
+    files.reverse();
+    files
+        .into_iter()
+        .take(limit)
+        .filter_map(|p| {
+            let text = std::fs::read_to_string(&p).ok()?;
+            let v: Value = serde_json::from_str(&text).ok()?;
+            let name = p.file_stem()?.to_string_lossy().to_string();
+            let verdict = v.get("verdict").and_then(|x| x.as_str()).unwrap_or("?");
+            Some(json!({
+                "label": format!("{} · {} vs {}", name, v.get("algo")?.as_str()?, v.get("against")?.as_str()?),
+                "href": format!("/disagree?a={}&b={}", v.get("algo")?.as_str()?, v.get("against")?.as_str()?),
+                "note": format!(
+                    "recall@{} {:.3} vs {:.3} · diff {:+.4} · 95% CI [{:+.4}, {:+.4}] · {} readers · {}",
+                    v.get("k")?.as_u64()?,
+                    v.get("recall_a")?.as_f64()?,
+                    v.get("recall_b")?.as_f64()?,
+                    v.get("diff")?.as_f64()?,
+                    v.get("ci_lo")?.as_f64()?,
+                    v.get("ci_hi")?.as_f64()?,
+                    v.get("readers")?.as_u64()?,
+                    verdict.to_uppercase(),
+                ),
+                "value": v.get("diff")?.as_f64()?,
+            }))
+        })
+        .collect()
+}
+
 async fn eval_page(State(state): State<SharedState>) -> Response {
     let payload = blocking(state.clone(), move |s| {
         let Some(db) = s.state_db.as_ref() else {
@@ -1283,8 +1451,13 @@ async fn eval_page(State(state): State<SharedState>) -> Response {
                 })
             })
             .collect();
-        boot["blocks"] = json!([{ "heading": "Runs", "rows": rows }]);
-        if runs.is_empty() {
+        // Offline runs (kindred eval) are files, not rows: the server reads the
+        // state DB immutable, so nothing on the request path may become a writer.
+        let offline = offline_eval_runs(20);
+        let mut all_rows = rows;
+        all_rows.extend(offline);
+        boot["blocks"] = json!([{ "heading": "Runs", "rows": all_rows }]);
+        if all_rows.is_empty() {
             boot["note"] = json!("No eval run has been recorded.");
         }
         Ok(boot)

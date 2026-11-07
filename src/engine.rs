@@ -267,6 +267,12 @@ impl Engine {
     }
 
 
+    /// The pool depth the server would use, so an offline run measures the same
+    /// candidate set a reader would get.
+    pub fn cfg_pool_cap(&self) -> usize {
+        800
+    }
+
     /// Build the candidate pool and its raw, unweighted signal values.
     ///
     /// Everything expensive happens here and nothing weight-dependent does: the

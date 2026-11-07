@@ -4,9 +4,189 @@ use std::time::Instant;
 
 use kindred_rs::{api, engine, Config, Corpus, Index};
 
+fn repo_cmd(a: &str) -> bool {
+    a == "eval" || a == "promote"
+}
+
+fn flag_value(args: &[String], name: &str) -> Option<String> {
+    // Accepts both `--k 20` and `--k=20`.
+    for (i, a) in args.iter().enumerate() {
+        if let Some(v) = a.strip_prefix(&format!("{name}=")) {
+            return Some(v.to_string());
+        }
+        if a == name {
+            if let Some(v) = args.get(i + 1) {
+                return Some(v.clone());
+            }
+        }
+    }
+    None
+}
+
+/// `kindred eval` / `kindred promote`.
+///
+/// Both are offline: they read the mirror, build the index from the cache, and
+/// print a verdict. They never write to the state DB — the running server holds it
+/// open immutable, and a second writer would break that promise.
+fn run_eval(args: &[String]) -> anyhow::Result<i32> {
+    // Config parses the server's flags and refuses anything it does not know, so the
+    // eval-only flags are removed first rather than taught to the server's parser:
+    // a flag that only exists offline should not appear in `serve --help`.
+    const EVAL_FLAGS: &[&str] = &[
+        "--algo",
+        "--against",
+        "--k",
+        "--readers",
+        "--min-readers",
+        "--dump-users",
+    ];
+    let mut server_args: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if i == 0 || repo_cmd(a) {
+            i += 1;
+            continue;
+        }
+        if EVAL_FLAGS.contains(&a.as_str()) {
+            i += 2;
+            continue;
+        }
+        if EVAL_FLAGS.iter().any(|f| a.starts_with(&format!("{f}="))) {
+            i += 1;
+            continue;
+        }
+        server_args.push(a.clone());
+        i += 1;
+    }
+    // `--preflight` makes Config skip the deployment checks (web assets, secret).
+    // An offline eval needs a corpus and a cache, not a built front end, and being
+    // forced to have one is how a measurement tool ends up run from the wrong
+    // directory with a confusing error.
+    let mut with_preflight = server_args.clone();
+    with_preflight.push("--preflight".to_string());
+    let cfg = Config::from_args(&with_preflight)?;
+    let corpus = Arc::new(Corpus::open(&cfg.corpus, cfg.pool_connections)?);
+    let idx = Arc::new(Index::load(&corpus, &cfg)?);
+    let engine = kindred_rs::engine::Engine::new(corpus.clone(), idx.clone());
+
+    let algo = flag_value(args, "--algo").unwrap_or_default();
+    let against = flag_value(args, "--against").unwrap_or_default();
+    let k: usize = flag_value(args, "--k")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10);
+    let max_readers: usize = flag_value(args, "--readers")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(200);
+    let min_readers: usize = flag_value(args, "--min-readers")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(kindred_rs::eval::MIN_READERS);
+    let dump = flag_value(args, "--dump-users");
+
+    let report = kindred_rs::eval::run(&engine, &algo, &against, max_readers, k, min_readers)?;
+
+    if let Some(path) = dump {
+        use std::io::Write;
+        let lists = engine.corpus.reader_lists(3, max_readers)?;
+        let req_a = kindred_rs::engine::RecReq::new(k, engine.cfg_pool_cap(), "full".into())
+            .with_algo(if algo.is_empty() || algo == "full" {
+                None
+            } else {
+                Some(algo.clone())
+            });
+        let mut out = std::fs::File::create(&path)
+            .map_err(|e| anyhow::anyhow!("cannot write {path}: {e}"))?;
+        for (user, works) in &lists {
+            let seed = works.iter().copied().min().unwrap_or(0);
+            let held: std::collections::HashSet<i64> =
+                works.iter().copied().filter(|w| *w != seed).collect();
+            let hit = engine
+                .recommend(seed, &req_a)
+                .map(|r| r.items.iter().filter(|i| held.contains(&i.card.id)).count())
+                .unwrap_or(0);
+            let recall = if held.is_empty() {
+                0.0
+            } else {
+                hit as f64 / held.len().min(k) as f64
+            };
+            writeln!(
+                out,
+                "{}",
+                kindred_rs::eval::dump_line(*user, seed, held.len(), recall, 0.0)
+            )?;
+        }
+        println!("dump: {} readers written to {path}", lists.len());
+    }
+
+    // A run is recorded as a file, not a row. The running server holds the state DB
+    // open immutable, which is sound only while nothing writes it; a CLI that wrote
+    // eval_runs would quietly break that promise. /eval reads this directory too.
+    let runs_dir = std::env::var("KINDRED_EVAL_RUNS")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| {
+            cfg.cache_file
+                .parent()
+                .map(|p| p.join("eval-runs"))
+                .unwrap_or_else(|| std::path::PathBuf::from("eval-runs"))
+        });
+    if std::fs::create_dir_all(&runs_dir).is_ok() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let path = runs_dir.join(format!("run-{stamp}.json"));
+        let doc = serde_json::json!({
+            "algo": report.algo_a,
+            "against": report.algo_b,
+            "readers": report.readers,
+            "k": report.k,
+            "recall_a": report.recall_a,
+            "recall_b": report.recall_b,
+            "diff": report.diff,
+            "ci_lo": report.ci_lo,
+            "ci_hi": report.ci_hi,
+            "verdict": report.verdict,
+            "why": report.why,
+        });
+        if let Ok(text) = serde_json::to_string_pretty(&doc) {
+            let _ = std::fs::write(&path, text);
+            println!("run recorded: {}", path.display());
+        }
+    }
+
+    println!(
+        "eval: {} vs {} over {} paired readers at k={}\n  recall@{} {} {:.4} / {} {:.4}\n  difference {:+.4}  95% CI [{:+.4}, {:+.4}]\n  VERDICT: {} — {}",
+        report.algo_a,
+        report.algo_b,
+        report.readers,
+        report.k,
+        report.k,
+        report.algo_a,
+        report.recall_a,
+        report.algo_b,
+        report.recall_b,
+        report.diff,
+        report.ci_lo,
+        report.ci_hi,
+        report.verdict.to_uppercase(),
+        report.why
+    );
+
+    // The exit code is the decision: 0 only when the interval excludes zero and the
+    // sample clears the floor. A refusal is a result, so it must be visible to a
+    // script rather than left in the text.
+    Ok(if report.is_verdict() { 0 } else { 1 })
+}
+
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("serve");
+
+    if cmd == "eval" || cmd == "promote" {
+        // `promote` is `eval` with the decision as the exit code; both print the
+        // interval, because a promotion without one is a coin toss with a changelog.
+        std::process::exit(run_eval(&args)?);
+    }
 
     if cmd == "--version" || cmd == "version" {
         println!("kindred-rs {} ({})", env!("CARGO_PKG_VERSION"), build_rev());

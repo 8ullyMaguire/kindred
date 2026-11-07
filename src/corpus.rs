@@ -126,6 +126,46 @@ impl Corpus {
         Ok(out)
     }
 
+    /// Per-reader bookmark lists, for held-out evaluation.
+    ///
+    /// Collected in one scan and grouped in memory: 6,262 readers over 180,697
+    /// interactions is ~1.4 MB of ids, and doing it per reader would be 6,262
+    /// queries against a table with no covering index for that shape.
+    pub fn reader_lists(
+        &self,
+        min_bookmarks: usize,
+        limit: usize,
+    ) -> AppResult<Vec<(i64, Vec<WorkId>)>> {
+        let mut all: Vec<(i64, Vec<WorkId>)> = self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT user_id, work_id FROM user_work_interactions \
+                 ORDER BY user_id, work_id",
+            )?;
+            let mut rows = st.query([])?;
+            let mut out: Vec<(i64, Vec<WorkId>)> = Vec::new();
+            let mut cur: Option<(i64, Vec<WorkId>)> = None;
+            while let Some(row) = rows.next()? {
+                let uid: i64 = row.get(0)?;
+                let wid: i64 = row.get(1)?;
+                match cur.as_mut() {
+                    Some((id, v)) if *id == uid => v.push(wid),
+                    _ => {
+                        if let Some(done) = cur.replace((uid, vec![wid])) {
+                            out.push(done);
+                        }
+                    }
+                }
+            }
+            if let Some(done) = cur.take() {
+                out.push(done);
+            }
+            Ok(out)
+        })?;
+        all.retain(|(_, v)| v.len() >= min_bookmarks);
+        all.truncate(limit);
+        Ok(all)
+    }
+
     pub fn with_dedicated<T>(
         &self,
         f: impl FnOnce(&Connection) -> rusqlite::Result<T>,

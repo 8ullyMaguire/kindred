@@ -171,12 +171,12 @@ work queue.
 | B3 | the choice lives in the URL | **done** — `?algo=` on `/recommend`, `/works/{id}`, `/path/{id}`, `/feed/seed`; `&w.signal=` overrides re-normalise and are echoed as `tune: "deep-cut*"`. Unknown name → 400 listing the known ones |
 | B4 | live tasting | **partly** — the tune panel re-ranks in the browser, parity-gated |
 | B5 | per-surface default, remembered locally | **partly** — the browser keeps the choice in `localStorage` (`kindred.algo`) and mirrors it into the URL; a server-side per-surface default is still the `KINDRED_TUNE` knob |
-| B6 | auto-promotion by bandit, floor n ≥ 30, CI must exclude the incumbent | not started |
-| B7 | promotion is an eval question first (holdout, CI) | **partly** — `/eval` reads the Go build's runs |
+| B6 | auto-promotion by bandit, floor n ≥ 30, CI must exclude the incumbent | **partly, deliberately** — the promotion path exists (`kindred promote --algo X --against Y`) with the floor n ≥ 30 and a 95% bootstrap interval that must exclude zero, and it refuses NO VERDICT with exit 1 otherwise. What does **not** exist is *automatic* promotion (a bandit), and it must not: the arena holds 201 comparisons, which cannot promote anything. Measured refusal: 5 readers → `difference -0.0400  95% CI [-0.1200, +0.0000]`, exit 1 |
+| B7 | promotion is an eval question first (holdout, CI) | **done** — `kindred eval` builds held-out recall@k per reader from the mirror's own `user_work_interactions` (6,262 readers / 180,697 interactions), pairs the two arms on identical seeds, and reports a percentile bootstrap interval (2,000 resamples, fixed LCG). `/eval` lists both the Go build's DB rows and these offline runs |
 | B8 | arena asks about the pair the algorithm is least sure of | not started (15 ratings, 201 comparisons cannot promote anything) |
-| B9 | many algorithms = many weight passes over one pool | design note |
+| B9 | many algorithms = many weight passes over one pool | **done** — `engine::recommend` splits into `pool_for` (queries) and a weights loop over `PoolData.raws`; the weights loop is the only part an algorithm changes. Eight algorithms on one seed: 403 ms, then 3–4 ms each |
 | B10 | cache the pool, not the ranking | **done, measured** — `pool_cache.rs` (16 pools, FIFO) keyed on (seed, cap, corpus). First algorithm on a seed: **403 ms**; every subsequent algorithm on the same seed: **3–4 ms** with `meta.pool_cached=true`. Raw signal values are cached unweighted, so an algorithm is a weights pass |
-| B11 | show where two algorithms disagree | not started |
+| B11 | show where two algorithms disagree | **done** — `/disagree?seed=&a=&b=&n=`. Both lists come from the same cached pool, so a gap is the weights talking, not a different candidate set. Rows ranked by |rank_a − rank_b|, with `absent` where only one side returned a work. On 30788489 (overlap vs canon): 18 works only in overlap, 22 shared, top rank gaps 8 |
 | B12 | each algorithm carries a measured budget and a kill switch | not started |
 | C1 | matrix in a binary sidecar, not JSON | **done** |
 | C2 | keep total RSS under ~400 MB | holding: 147–216 MB before the matrix, ~+10 MB after |

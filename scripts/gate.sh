@@ -197,6 +197,35 @@ a5=$(body "$BASE/api/v1/recommend?seed=ao3_work:30788489&n=3&algo=nonsense")
 has "$a5" 'unknown algorithm' && ok "an unknown algorithm is refused with the known names" || bad "unknown algorithm was not refused"
 has "$a5" 'together, overlap, apart' && ok "the refusal lists the algorithms" || bad "refusal does not list them"
 
+# W4: the disagreement view, and the promotion gate refusing to promote on a
+# sample that cannot support a decision.
+# W5: an eval run records a per-reader dump and a summary with an interval, and
+# /eval lists it. A run below the reader floor must refuse.
+dumpf=$(mktemp)
+ev=$(/usr/local/bin/kindred-rs eval --algo overlap --against full --readers 5 --k 5 --dump-users "$dumpf" 2>&1)
+linecount=$(wc -l < "$dumpf" | tr -d ' ')
+[ "$linecount" -ge 5 ] && ok "eval --dump-users writes one line per reader ($linecount)" || bad "eval dump had $linecount lines for 5 readers"
+has "$ev" '95% CI' && ok "eval prints a confidence interval" || bad "eval printed no interval"
+has "$ev" 'NO-VERDICT' && ok "eval refuses NO VERDICT below the reader floor" || bad "eval claimed a verdict on 5 readers"
+rm -f "$dumpf"
+ev2=$(body "$BASE/eval")
+has "$ev2" 'run-' && ok "/eval lists the offline run" || bad "/eval does not list the run"
+has "$ev2" 'NO-VERDICT' && ok "/eval shows the run's verdict, not just its numbers" || bad "/eval hides the verdict"
+
+dg=$(body "$BASE/disagree?seed=30788489&a=overlap&b=canon&n=10")
+has "$dg" 'gap ' && ok "disagreement view ranks the gaps" || bad "disagree: no gap rows"
+has "$dg" 'overlap vs canon' && ok "disagreement view names both algorithms" || bad "disagree: headings missing"
+has "$dg" 'only_in_a' && ok "disagreement view reports works unique to each side" || bad "disagree: no exclusivity counts"
+
+promo=$(/usr/local/bin/kindred-rs promote --algo canon --readers 5 --k 5 2>&1)
+prc=$?
+if [ "$prc" -ne 0 ] && has "$promo" 'NO-VERDICT'; then
+  ok "promotion refuses NO VERDICT on 5 readers (exit $prc)"
+else
+  bad "promotion did not refuse on a 5-reader sample (exit $prc)"
+fi
+has "$promo" '95% CI' && ok "promotion prints the interval it decided on" || bad "promotion printed no interval"
+
 au=$(body "$BASE/author?q=The_Dark_Wolf_Shiro")
 [ "$(cnt "$au" 'work blurb')" -ge 1 ] && ok "author page returns works" || bad "author page returned no works"
 
