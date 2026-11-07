@@ -222,8 +222,13 @@ Done, in this order, each step reversible:
 
 1. `mv ~/code-local/go/kindred ~/code-local/archive/kindred-go-2026-11-07/`
    — 302 MB, `.git` intact, HEAD `b2cbdb2`. A `RESTORE.md` sits beside it.
-2. `systemctl stop kindred && systemctl disable kindred` → `inactive`,
-   `disabled`. The state DB at `/var/lib/kindred/kindred.db` was **not touched**:
+2. `systemctl stop kindred && systemctl disable kindred`, then **removed the unit
+   file** (archived beside the tree as `kindred.service`) and
+   `systemctl daemon-reload`. Disabling was not enough: the unit carries
+   `Restart=always`, and systemd re-armed a restart it had already scheduled — the
+   service sat in `activating (auto-restart)` at counter 143, retrying every five
+   seconds against a corpus it cannot read. Removing the file is what stops a unit
+   that restarts itself. The state DB at `/var/lib/kindred/kindred.db` was **not touched**:
    arena ratings, comparisons, eval runs and tag families are still there and the
    port still reads them for `/leaderboard`, `/rank/{id}`, `/eval`, `/themes`,
    `/mirror`.
@@ -240,13 +245,21 @@ What this cost, stated plainly: nine working pages became 410 —
 `/profile`, `/crawl`. (`/arena` was already 500 since 2026-11-05 and `/related`
 already 400, so neither was lost.) The port's `/about` says this to the reader.
 
-**Rollback, three commands** (also in the archive's `RESTORE.md`):
+**Rollback** (also in the archive's `RESTORE.md`):
 
 ```bash
-sudo systemctl enable --now kindred
+sudo cp ~/code-local/archive/kindred-go-2026-11-07/kindred.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now kindred
 sudo cp /etc/nginx/sites-available/kindling.bak-2026-11-07 /etc/nginx/sites-available/kindling
 sudo nginx -t && sudo systemctl reload nginx
 ```
+
+A second copy of the Go implementation still exists at
+`/personal/documents/code/go/kindred` (the shared NFS tree, HEAD `6320a36` —
+*ahead* of the archived copy, which was `b2cbdb2`). It was left where it is: the
+instruction named `~/code-local/go/kindred`, and that NFS tree is a working
+directory the user still reads. It is a copy, not a second service — nothing runs
+from it.
 
 The service does not read the tree at runtime (installed binary, explicit
 `STATE`/`CORPUS`), so it comes back without moving anything.
