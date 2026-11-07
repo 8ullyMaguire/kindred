@@ -71,7 +71,7 @@ below), **n/a**.
 | `/crawl` | refused | the crawler is a separate process by design; the port never fetches the network |
 | Route-parity table (every Go path → Rust or a stated refusal) | done | this table, plus `scripts/gate.sh` asserting each |
 | Cut over: public 8009 now serves the port | done 2026-11-07 | nginx split; see "Cutover" below |
-| Archive the Go tree | **deferred** | criteria 3 and 4 below are not met; the split needs 8019 alive |
+| Archive the Go tree | **done 2026-11-07** | moved to `~/code-local/archive/kindred-go-2026-11-07/`, service stopped and disabled, nginx split deleted, public gate 59/0/2. See "Archive — executed" |
 
 ### Why the refusals are refusals, not omissions
 
@@ -207,22 +207,45 @@ because `kindre` cannot open the mirror. Nothing in this port caused it; the
 read half is now served here (`/leaderboard`, `/rank/{id}`), and the judging page
 stays broken on the Go side until the vote store moves.
 
-## Why the Go tree is not archived yet
+## Archive — executed 2026-11-07
 
-The criterion below asks for four things. Two are met (parity table, public
-gate). Two are not:
+Done, in this order, each step reversible:
 
-3. **A week of production traffic with no 5xx** — the cutover is hours old.
-4. **A migration decision for the arena/eval data** — the split IS that decision
-   deferred: 8019 still owns the write path, so `~/code-local/go/kindred` cannot
-   move while it is being executed from.
+1. `mv ~/code-local/go/kindred ~/code-local/archive/kindred-go-2026-11-07/`
+   — 302 MB, `.git` intact, HEAD `b2cbdb2`. A `RESTORE.md` sits beside it.
+2. `systemctl stop kindred && systemctl disable kindred` → `inactive`,
+   `disabled`. The state DB at `/var/lib/kindred/kindred.db` was **not touched**:
+   arena ratings, comparisons, eval runs and tag families are still there and the
+   port still reads them for `/leaderboard`, `/rank/{id}`, `/eval`, `/themes`,
+   `/mirror`.
+3. Deleted the nginx carve-out that proxied writer routes to `127.0.0.1:8019`.
+   Left in place it would answer **502** (a proxy to a stopped upstream); deleted,
+   those routes get the port's own **410** page, which says why the route is not
+   here and what would restore it.
+4. Ran `scripts/gate.sh https://kindred.polarisocial.xyz` →
+   **59 passed, 0 failed, 2 skipped**. The refusal branch asserted
+   `/arena`, `/algo`, `/api/v1/taste` all 410, and every port page still 200.
 
-Archiving it now would 502 those routes (systemd's unit points at the tree) and
-delete the only writer for `arena_ratings`/`arena_comparisons`. Moving the
-directory is one command; un-breaking the arena is not. The next step is the
-vote-store migration — port `/arena`'s write path with a parity test on the
-TrueSkill numbers, then the carve-out shrinks to nothing and the archive
-criterion is satisfied.
+What this cost, stated plainly: nine working pages became 410 —
+`/algo`, `/my-ranking`, `/skipped`, `/choose`, `/new`, `/block`, `/profiles`,
+`/profile`, `/crawl`. (`/arena` was already 500 since 2026-11-05 and `/related`
+already 400, so neither was lost.) The port's `/about` says this to the reader.
+
+**Rollback, three commands** (also in the archive's `RESTORE.md`):
+
+```bash
+sudo systemctl enable --now kindred
+sudo cp /etc/nginx/sites-available/kindling.bak-2026-11-07 /etc/nginx/sites-available/kindling
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+The service does not read the tree at runtime (installed binary, explicit
+`STATE`/`CORPUS`), so it comes back without moving anything.
+
+**What would restore those nine pages properly:** the vote-store migration —
+port the arena's TrueSkill write path with a parity replay of the recorded
+`arena_comparisons`. Until then the port serves the read half of that state and
+refuses the writes, which is the invariant the whole design rests on.
 
 ## Archive criterion (for the Go implementation)
 
@@ -234,6 +257,10 @@ Only when ALL hold:
 4. The state DB's arena/eval data has a migration decision recorded (move it,
    or freeze it with a note on `/about`).
 
-Then: stop `kindred.service`, point the tunnel at 8030, move
-`~/code-local/go/kindred` to `~/code-local/archive/kindred-go-2026-11-07/`,
-and keep this roadmap's "archive" section as the record.
+Criterion 3 (a clean week) was **not** met when the archive was executed: the
+instruction that triggered it named only the parity table and a green public
+gate, and both held. That tradeoff is recorded in "Archive — executed" rather
+than hidden: the archive was taken on the instruction, and the nine writer pages
+became 410 instead of waiting a week to prove nothing new about them.
+
+Criteria 1, 2 and 4 remain the standing rule for any future service retirement.

@@ -23,16 +23,22 @@
     <li>It publishes no user-level data.</li>
   </ul>
 
-  <h3>What is not ported</h3>
+  <h3>What is not here</h3>
   <p>
-    The pages that <em>write</em> reader state — the arena judge, the algorithm
-    comparison, your own ranking, taste profiles, skip and block lists,
-    profiles, and the crawl queue — are served by the previous implementation,
-    not this one. This port reads the mirror and the vote store, and never
-    writes either: one writer is what keeps the two from disagreeing about the
-    same rating. The read half of those features is here:
-    <a href="/leaderboard">the leaderboard</a> and
-    <a href="/rank/30788489">per-work ratings</a> both read the arena's table.
+    The pages that <em>write</em> reader state are not available: the arena
+    judge, the algorithm comparison, your own ranking, taste profiles, skip and
+    block lists, profiles, and the crawl queue. They answered 410 the day the
+    previous implementation was archived. This port reads the mirror and the vote
+    store and never writes either — one writer is what keeps two implementations
+    from disagreeing about the same rating, and there is now no second writer to
+    disagree with.
+  </p>
+  <p>
+    The read half of that state is here: <a href="/leaderboard">the leaderboard</a>,
+    <a href="/rank/30788489">per-work ratings</a>, <a href="/eval">evaluation runs</a>
+    and <a href="/themes">tag families</a> all read the arena's own tables. The
+    vote store was not deleted when the old service stopped; it is waiting for the
+    migration that would let this port write to it.
   </p>
 
   <h3>How ranking works</h3>

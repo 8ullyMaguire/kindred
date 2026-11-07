@@ -1189,19 +1189,20 @@ async fn mirror_page(State(state): State<SharedState>) -> Response {
 
 // ------------------------------------------------------------------ refusals
 
-const NOT_PORTED: &str = "This page exists in the Go build but is not ported. It writes reader \
-state — votes, marks, blocks, or a taste profile — and the port is read-only over the mirror. \
-Keeping one writer and one reader on the same tables is what stops the two implementations from \
-corrupting each other; the roadmap records the port as pending a vote-store migration.";
+const NOT_PORTED: &str = "This page writes reader state — votes, marks, blocks, or a taste \
+profile — and this port reads the mirror read-only. The implementation that used to serve it was \
+archived on 2026-11-07; the vote store it wrote to is intact, and a migration of that write path \
+is what would bring these pages back. Nothing was deleted to make this page answer 410.";
 
 async fn not_ported(State(state): State<SharedState>) -> Response {
     let boot = json!({
         "route": "not-ported",
         "kind": "not-ported",
-        "title": "Not ported yet",
+        "title": "Not available here",
         "lede": NOT_PORTED,
-        "note": "The mirror pages — search, works, tags, recommendations, neighbours, \
-                 underrated, authors, media, leaderboard, eval — all work.",
+        "note": "Everything that reads the mirror works: search, works, tags, \
+                 recommendations, neighbours, underrated, authors, media, leaderboard, \
+                 evaluation, themes and the mirror report.",
         "blocks": [],
         "cards": [],
     });

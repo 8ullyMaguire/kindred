@@ -3,17 +3,22 @@
 2026-11-07 (evening). `docs/ROADMAP.md` holds the P1 parity table, the cutover
 record, and the archive criterion.
 
-## State: cut over, Go tree NOT archived
+## State: cut over AND archived
 
-`https://kindred.polarisocial.xyz` is served by the Rust port. The Cloudflare
-route still points at nginx **8009**; that vhost now splits:
+`https://kindred.polarisocial.xyz` is served by the Rust port. Cloudflare points
+at nginx **8009**, which now sends **every** route to `127.0.0.1:8030`.
 
-- everything → `127.0.0.1:8030` (the port)
-- the routes that **write** reader state → `127.0.0.1:8019` (the Go process)
+The Go implementation is retired: `~/code-local/go/kindred` →
+`~/code-local/archive/kindred-go-2026-11-07/` (302 MB, `.git` intact, HEAD
+`b2cbdb2`, `RESTORE.md` beside it), `kindred.service` stopped and disabled, the
+nginx carve-out that proxied writer routes to `127.0.0.1:8019` deleted. The state
+DB at `/var/lib/kindred/kindred.db` was not touched.
 
-See `deploy/nginx-kindling-public-8009.conf`. The go tree stays at
-`~/code-local/go/kindred` because `kindred.service` executes from it and it is
-still the only writer to `arena_ratings` / `arena_comparisons`.
+Writer routes now answer **410** from the port with an explanation:
+`/arena /algo /my-ranking /skipped /choose /related /new /block /profiles
+/profile /crawl` and the matching POST endpoints. Nine of those were working
+pages the day they stopped; that cost is recorded in ROADMAP under "Archive —
+executed", with the three-command rollback.
 
 ## Evidence taken today
 
@@ -22,8 +27,8 @@ still the only writer to `arena_ratings` / `arena_comparisons`.
 | `cargo test --offline` | 26 passed (0 failed) |
 | `web/scripts/parity.mjs` | 50 pools, spec v1 |
 | `gate.sh http://127.0.0.1:8031` | 55 passed, 0 failed, 1 skipped |
-| `gate.sh http://127.0.0.1:8009` | 54 passed, 0 failed, 1 skipped |
-| `gate.sh https://kindred.polarisocial.xyz` | 55 passed, 0 failed, 1 skipped |
+| `gate.sh http://127.0.0.1:8009` (before the archive, split live) | 55 passed, 0 failed, 1 skipped |
+| `gate.sh https://kindred.polarisocial.xyz` (after the archive) | 59 passed, 0 failed, 2 skipped |
 | `browser_check.sh` on 8031 and 8009 | `blurbs=20 aria-live=1 tune-panel=1 ssr-marker=0` |
 
 The one skip in every run is "memory not measured here" — measured on 2026-11-07
@@ -69,6 +74,9 @@ mirror. The read half is now served here (`/leaderboard`, `/rank/{id}`,
 
 ## Next steps, in value order
 
+0. **Nothing is broken by the archive except the nine writer pages** — they 410 by
+   design now. If any of them is wanted back before the migration, `RESTORE.md`
+   is three commands.
 1. **Vote-store migration** — port `/arena`'s judge path with a parity test on
    the TrueSkill numbers, then delete the 8009 carve-out. That unblocks the
    archive.
