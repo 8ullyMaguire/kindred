@@ -249,7 +249,12 @@ else
 fi
 
 # W7: backup/restore drill — a restored copy must serve /leaderboard identically.
-drill=$(bash "$(dirname "$0")/backup-drill.sh" 2>&1)
+# Both this and the load test measure the ORIGIN, not the public hostname: through
+# Cloudflare the drill would compare two URLs behind one WAF, and the load test
+# already proved it (120 requests from one IP answered 403 from the edge, which says
+# nothing about the server).
+ORIGIN="${KINDRED_ORIGIN:-http://127.0.0.1:8030}"
+drill=$(KINDRED_BASE="$ORIGIN" bash "$(dirname "$0")/backup-drill.sh" 2>&1)
 drc=$?
 if [ "$drc" -eq 0 ] && has "$drill" 'drill ok'; then
   ok "backup/restore drill: restored copy serves /leaderboard identically"
@@ -258,7 +263,7 @@ else
 fi
 
 # W7: load test with the rule stated in the script, not after the numbers.
-load=$(python3 "$(dirname "$0")/load-test.py" "$BASE" 120 4 2>&1)
+load=$(python3 "$(dirname "$0")/load-test.py" "$ORIGIN" 120 4 2>&1)
 lrc=$?
 if [ "$lrc" -eq 0 ] && has "$load" 'LOAD PASS'; then
   line=$(printf '%s' "$load" | grep 'p50')

@@ -34,6 +34,8 @@ if [ -z "$PORT" ]; then
 fi
 [ -n "${PORT:-}" ] || { echo "FAIL: no free port in 8040-8079"; exit 1; }
 LIVE_DB="${KINDRED_STATE_DB_LIVE:-/var/lib/kindred/kindred.db}"
+# The ORIGIN, not the public hostname: a drill through the CDN compares two URLs
+# behind one WAF and cannot tell a backup problem from an edge problem.
 BASE="${KINDRED_BASE:-http://127.0.0.1:8030}"
 WEB_DIR="${KINDRED_WEB_DIR:-/home/alvaro/kindred-rs-web}"
 BIN="${KINDRED_BIN:-/usr/local/bin/kindred-rs}"
