@@ -18,11 +18,49 @@ pub struct StateDb {
 
 impl StateDb {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
-        let conn = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|e| anyhow::anyhow!("opening {} read-only: {e}", path.display()))?;
+        // Two ways in, and the order is the point.
+        //
+        // A plain read-only open still needs to CREATE `-shm` when the database
+        // is in WAL mode and no shared-memory file exists — which is exactly the
+        // state left behind when the last writer shuts down cleanly. That is a
+        // write to the directory, so a reader without write access fails with
+        // "unable to open database file (14)" even though the file is readable.
+        // (This is how the arena pages 500'd the moment the Go writer stopped.)
+        //
+        // `immutable=1` says "no process can change this file", which is true now
+        // that the writer is archived: no locks, no `-shm`, no recovery. We try
+        // the normal open first so that restoring the Go service (see
+        // archive/kindred-go-2026-11-07/RESTORE.md) keeps working unchanged.
+        match Self::open_with(path, false) {
+            Ok(db) => Ok(db),
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "read-only open failed (no -shm, directory not writable); \
+                     retrying immutable, which is only sound while no writer runs"
+                );
+                Self::open_with(path, true)
+            }
+        }
+    }
+
+    fn open_with(path: &Path, immutable: bool) -> anyhow::Result<Self> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_URI;
+        let uri = if immutable {
+            format!("file:{}?mode=ro&immutable=1", path.display())
+        } else {
+            format!("file:{}?mode=ro", path.display())
+        };
+        let conn = Connection::open_with_flags(&uri, flags)
+            .map_err(|e| anyhow::anyhow!("opening {} read-only: {e}", path.display()))?;
+        // Force a real read: `open` alone does not touch the file, so a broken
+        // WAL/shm situation would only surface on the first page request.
+        conn.query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .map_err(|e| anyhow::anyhow!("reading {}: {e}", path.display()))?;
         conn.execute_batch("PRAGMA query_only = ON; PRAGMA busy_timeout = 5000;")?;
         Ok(Self {
             path: path.to_path_buf(),

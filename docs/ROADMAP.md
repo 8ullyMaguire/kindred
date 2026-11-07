@@ -118,6 +118,15 @@ item (#8) is P2 rather than optional on this host.
 
 ## The port's own traps (learned while building P0)
 
+- **Stopping the last writer changes how a reader must open the database.** In WAL
+  mode with no `-shm` file, a plain read-only open has to CREATE that file, which
+  is a write to the directory — so a reader without write access to it fails with
+  "unable to open database file (14)". The moment `kindred.service` stopped, five
+  state pages and two JSON routes 500'd for exactly this reason while the file
+  itself was perfectly readable. `state_db.rs` now tries the normal open and falls
+  back to `immutable=1`, which is sound precisely because the writer is gone.
+
+
 - **No `ORDER BY kudos` over `works` at request time.** There is no index on
   `kudos`; the sort reads the whole table. The fix is the in-memory index, and
   it is why startup pays a scan once.
