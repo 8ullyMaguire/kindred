@@ -7,8 +7,9 @@ record, and the archive criterion.
 
 kindling is **archived** (`/personal/documents/code/_archive/kindling-2026-11-07/`,
 `RESTORE.md` included), its user unit stopped and disabled, and its `8012` nginx vhost
-removed. `gravity.polarisocial.xyz` therefore has no upstream and no longer resolves to a
-page — that is the retirement, not an outage.
+(`gravity-prod2`) removed. **Nothing else moved:** `gravity.polarisocial.xyz` is served by
+the `gravity` vhost on `8007` → `127.0.0.1:8015` and still answers 200 (checked after the
+removal), and grep finds no other config naming `8012`.
 
 The mirror now has exactly one writer, and it is this repo:
 
