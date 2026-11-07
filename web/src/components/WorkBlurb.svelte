@@ -2,7 +2,7 @@
   import { fmtInt, ratingClass, ratingLabel, warningClass, readingTime } from '../lib/format.js';
   import Evidence from './Evidence.svelte';
 
-  let { work, score = null, evidence = null, rank = null } = $props();
+  let { work, score = null, evidence = null, rank = null, move = null } = $props();
 
   const rating = $derived(work?.rating || 'Not Rated');
   const warnings = $derived(work?.warnings || []);
@@ -19,7 +19,14 @@
       {/each}
     </ul>
 
-    <h4 class="heading">
+    {#if move !== null && move !== 0}
+    <!-- Movement since the weights last changed (R15). A re-tune that returns a
+         different list with no memory of the old one is a new list, not a result. -->
+    <span class="moved" data-move={move > 0 ? 'up' : 'down'} title="positions since the last weight change">
+      {move > 0 ? '▲' : '▼'}{Math.abs(move)}
+    </span>
+  {/if}
+  <h4 class="heading">
       <a href={`/works/${work.id}`}>{work.title}</a>
       by <span class="byline">{work.authors.join(', ')}</span>
       {#if rank}<span class="rank" title="position before re-ranking">#{rank}</span>{/if}

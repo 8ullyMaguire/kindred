@@ -124,3 +124,27 @@ State: **cut over, archived, and now measured**. Twelve commits on top of the ar
 Next highest-value row: **W6's `--reset` re-rate** (see DECISIONS.md) — it is the only
 path to the nine writer pages that does not require emulating a bug, and it needs a
 product decision because it changes 15 displayed ratings.
+
+## 2026-11-07 (later) — R10–R18 closed or corrected
+
+| item | outcome | the proving number |
+| --- | --- | --- |
+| R10 | already shipped, my "absent" was wrong | `GET /api/v1/mirror/status` → `"age_days"`; gate asserts it |
+| R11 | **built** — weak ETag inside the compression layer, 304 on revalidation | `W/"ee8d5b17fe27430d"` → `304/0` on `/recommend`; `/about` and `/` too |
+| R11b | **built** — `page_meta()` strips `took_ms`/`pool_cached` from the SSR boot | two requests for one URL were 358,729 bytes each and differed in exactly one field; after the strip the validator is stable |
+| R12 | already shipped | `x-kindred-mirror-version` present on health and pages |
+| R13 | already shipped — but site-wide, which conflicts with R2 | `web/index.html` line 7 |
+| R14 | already shipped | `downloadCsv()` in `Results.svelte` |
+| R15 | **built** — movement since the last weight change | badge in the shipped bundle; gate asserts the string |
+| R16 | **built** — coverage sentence from `meta.pool` | `considered N candidate works — X sharing a seed tag, …` |
+| R17 | already shipped | `Retry-After: 5` on every 503 |
+| R18 | **built** — health reports the warm-up's own result | `self_test {seed, items, took_ms: 17594, ok: true}` |
+
+Gate after: **102 passed, 0 failed, 2 skipped** on `http://127.0.0.1:8031`.
+`cargo test --offline` 50 passed; `node scripts/parity.mjs` → `50 pools, 48 algorithm
+cases, spec version 2`.
+
+The lesson that cost an hour is in DECISIONS.md: **a zero grep is not an absence** —
+`grep "Retry-After"` misses `header::RETRY_AFTER`, `grep "noindex" src/` misses
+`web/index.html`, and a route named `mirror/status` is not the `mirror/age` the
+brainstorm asked for.

@@ -272,6 +272,47 @@ else
   bad "load test failed: $(printf '%s' "$load" | tail -2 | tr '\n' ' ')"
 fi
 
+# R10/R12/R13/R14/R17 were claimed absent in the roadmap on a grep; three of them
+# were already implemented. These checks now assert what the code does, because a
+# grep is not an absence and a roadmap row that says "not started" over working code
+# is worse than no row at all.
+hdr=$(curl -s -D - -o /dev/null --max-time 60 "$BASE/api/v1/health")
+hasi "$hdr" 'x-kindred-mirror-version' && ok "R12: mirror version header on every response" || bad "R12: no mirror version header"
+has "$hdr" 'content-security-policy' && ok "security headers present" || bad "security headers missing"
+home=$(body "$BASE/")
+has "$home" 'name="robots" content="noindex"' && ok "R13: pages are noindex (site-wide, which also blocks the SEO goals)" || bad "R13: no robots meta"
+mirror=$(body "$BASE/api/v1/mirror/status")
+has "$mirror" 'age_days' && ok "R10: /api/v1/mirror/status reports mirror age" || bad "R10: no age in mirror payload"
+
+# R16: the coverage sentence must name what the pool actually contained.
+rec=$(body "$BASE/recommend?seed=ao3_work:30788489")
+has "$rec" 'considered ' && ok "R16: coverage sentence rendered" || bad "R16: no coverage sentence"
+has "$rec" 'candidate works' && ok "R16: coverage names the pool composition" || bad "R16: coverage is not specific"
+
+# R11: a weak validator that actually revalidates, on the busiest page. The rule is
+# "304 with an empty body", not "an ETag header exists" — a header that never matches
+# is decoration.
+et=$(curl -s -D - -o /dev/null --max-time 90 "$BASE/recommend?seed=ao3_work:30788489" | grep -i '^etag:' | sed 's/^[Ee]tag: //' | tr -d '\r')
+if [ -n "$et" ]; then
+  reval=$(curl -s -o /dev/null -w '%{http_code}/%{size_download}' -H "If-None-Match: $et" --max-time 90 "$BASE/recommend?seed=ao3_work:30788489")
+  [ "$reval" = "304/0" ] && ok "R11: ETag revalidates to 304 with an empty body" || bad "R11: revalidation returned $reval"
+  has "$(body "$BASE/recommend?seed=ao3_work:30788489")" 'took_ms' && bad "R11: page still embeds per-request timing" || ok "R11: boot payload has no per-request timing"
+else
+  bad "R11: no ETag on the recommend page"
+fi
+
+# R15: the movement badge ships (client-side, so the check is that the built bundle
+# carries it — the ranking itself is the parity harness's business).
+js=$(ls -t /home/alvaro/kindred-rs-web/assets/*.js 2>/dev/null | head -1)
+if [ -n "$js" ] && grep -q "since the last weight change" "$js"; then
+  ok "R15: re-tune movement badge is in the shipped bundle"
+else
+  bad "R15: movement badge not in the bundle"
+fi
+
+# R18: health carries the startup self-test, not merely an index pointer.
+has "$(body "$BASE/api/v1/health")" '"self_test"' && ok "R18: health reports the self-test" || bad "R18: health has no self-test field"
+
 au=$(body "$BASE/author?q=The_Dark_Wolf_Shiro")
 [ "$(cnt "$au" 'work blurb')" -ge 1 ] && ok "author page returns works" || bad "author page returned no works"
 

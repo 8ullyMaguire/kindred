@@ -11,6 +11,17 @@ use crate::index::Index;
 /// The corpus is the only thing that holds a SQLite connection, and every
 /// connection it holds is opened read-only. That is the offline invariant,
 /// expressed as a type layout rather than as a convention.
+/// The startup probe: one recommendation against a known seed, recorded so
+/// `/api/v1/health` can answer "does this build actually rank?" rather than "is the
+/// index pointer non-null?". R18.
+#[derive(Debug, Clone, Default)]
+pub struct SelfTest {
+    pub seed: i64,
+    pub items: usize,
+    pub took_ms: u64,
+    pub ok: bool,
+}
+
 pub struct AppState {
     pub cfg: Config,
     pub corpus: Arc<Corpus>,
@@ -32,6 +43,7 @@ pub struct AppState {
     /// Scored candidate pools, keyed by (seed, cap, corpus identity). One pool
     /// serves every algorithm on that seed.
     pub pool_cache: Arc<crate::pool_cache::PoolCache>,
+    pub self_test: Arc<std::sync::RwLock<SelfTest>>,
 }
 
 #[derive(Default)]

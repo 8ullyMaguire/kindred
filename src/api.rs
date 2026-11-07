@@ -2,8 +2,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use axum::body::{to_bytes, Body};
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderValue, Request, StatusCode};
+use axum::http::{header, HeaderValue, Method, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -42,6 +43,9 @@ pub fn router(state: SharedState) -> Router {
 
     api.merge(pages::router(state.clone()))
         .fallback(pages::not_found)
+        // Inside compression, so the validator is computed on the unencoded body and
+        // holds for every Accept-Encoding (which is why it is a weak validator).
+        .layer(middleware::from_fn(weak_etag))
         .layer(CompressionLayer::new())
         .layer(middleware::from_fn(trace_request))
         .layer(middleware::from_fn_with_state(state.clone(), security_headers))
@@ -86,6 +90,18 @@ async fn health(State(state): State<SharedState>) -> Response {
         // Named, never implied: the state DB is a different file with a
         // different contract, and "immutable" is the promise "no writer runs".
         "state_db": state.state_db.as_ref().map(|d| d.mode()),
+        // Not a pointer check: this is the startup probe's actual result, so a
+        // build that loads the index but cannot rank is visible as ok:false (R18).
+        "self_test": state
+            .self_test
+            .read()
+            .map(|t| json!({
+                "seed": t.seed,
+                "items": t.items,
+                "took_ms": t.took_ms,
+                "ok": t.ok,
+            }))
+            .unwrap_or_else(|_| json!(null)),
     });
     if ready {
         (StatusCode::OK, Json(body)).into_response()
@@ -525,6 +541,70 @@ async fn trace_request(req: Request<axum::body::Body>, next: Next) -> Response {
         resp.headers_mut().insert("x-request-id", v);
     }
     resp
+}
+
+/// A weak ETag over the response body, so a repeat view of an unchanged page costs
+/// a 304 instead of 80 KB (R11). The corpus is immutable between mirror rebuilds, but
+/// the page also depends on the query string — so the hash covers both, and nothing
+/// depends on the clock.
+///
+/// Weak (`W/`) on purpose: this layer sits *under* gzip, so the same resource has two
+/// byte-identical-but-differently-encoded forms, which is exactly what a weak
+/// validator is defined to permit.
+async fn weak_etag(req: Request<Body>, next: Next) -> Response {
+    use std::hash::{Hash, Hasher};
+
+    let inm = req
+        .headers()
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let is_get = req.method() == Method::GET;
+    let key = format!(
+        "{}?{}",
+        req.uri().path(),
+        req.uri().query().unwrap_or("")
+    );
+
+    let resp = next.run(req).await;
+    if !is_get || resp.status() != StatusCode::OK {
+        return resp;
+    }
+    let ct = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    if !(ct.starts_with("text/html") || ct.starts_with("application/json")) {
+        return resp;
+    }
+
+    let (mut parts, body) = resp.into_parts();
+    let bytes = match to_bytes(body, 8 << 20).await {
+        Ok(b) => b,
+        // A body too large to buffer is served unvalidated rather than truncated.
+        Err(_) => return Response::from_parts(parts, Body::empty()),
+    };
+
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut h);
+    bytes.hash(&mut h);
+    let tag = format!("W/\"{:016x}\"", h.finish());
+
+    if let Some(inm) = inm {
+        if inm.split(',').any(|t| t.trim() == tag) {
+            parts.status = StatusCode::NOT_MODIFIED;
+            if let Ok(v) = HeaderValue::from_str(&tag) {
+                parts.headers.insert(header::ETAG, v);
+            }
+            return Response::from_parts(parts, Body::empty());
+        }
+    }
+    if let Ok(v) = HeaderValue::from_str(&tag) {
+        parts.headers.insert(header::ETAG, v);
+    }
+    Response::from_parts(parts, Body::from(bytes))
 }
 
 async fn security_headers(

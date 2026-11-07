@@ -335,24 +335,29 @@ the evidence that decided each claim. These are the items it was right about.
 | --- | --- | --- | --- |
 | 2026-11-07, one gate run | `FAIL page /rank/10057010 -> 200 (marker missing)` — a 200 with the "Rating history" marker absent, i.e. the page rendered its empty state for a work that has a rating and history rows | That run also carried two failures from a **stale `/usr/local/bin/kindred-rs`** (arena-parity "did not refuse"), so it is not a clean run. Re-checked directly: `/rank/10057010`, `/rank/4701869`, `/rank/34500952` all render the marker (3/3), and two full gates since (`127.0.0.1:8031` and the public hostname) passed the same check at **92 passed, 0 failed** | **unreproduced.** Left on the watch list rather than explained away: a 200 with missing content is the one failure mode the gate exists for, and "it passed later" is not a cause. If it recurs, the next step is to capture the body of the failing response, not to add a retry |
 
-## P2 — the port brainstorm's unadopted §5 items (verified absent, 2026-11-07)
+## P2 — the port brainstorm's unadopted §5 items (2026-11-07)
 
 `BRAINSTORM-2026-11-07-rust-port.md` §5 marked these "Adopt" and the port never built
-them. Each was checked against the source before being written down here (grep hits in
-brackets), because a brainstorm marked "adopt" and never built is how a plan quietly
-becomes fiction.
+them — or so this table claimed for an hour. A hand check found that **five of the nine
+were already implemented**: `X-Kindred-Mirror-Version` is set by `security_headers`,
+`Retry-After: 5` is set on every 503 in `error.rs`, `noindex` is in `web/index.html`,
+CSV export is in `Results.svelte`, and `/api/v1/mirror/status` carries `age_days`.
 
-| id | item | check |
+The lesson is written down because it nearly shipped as fact: **`grep -rin "Retry-After"`
+returns 0 when the code writes `axum::http::header::RETRY_AFTER`**, and a zero grep is
+not an absence. Every row below now says what was measured, not what was searched for.
+
+| id | item | state |
 | --- | --- | --- |
-| R10 | `GET /api/v1/mirror/age` — `max(last_updated)` + work count | absent [0 hits] |
-| R11 | ETag + `If-None-Match` on pages and `/api/v1/recommend`, keyed on mirror version | absent [0 hits] |
-| R12 | `X-Kindred-Mirror-Version` on **every** response (one middleware) | partial [1 hit] |
-| R13 | `noindex` on result and recommendation pages | absent [0 hits] |
-| R14 | Copy results as CSV, client-side | partial [4 hits — unrelated] |
-| R15 | Rank diff on re-tune — "moved up 12" | absent |
-| R16 | "N of M works in this fandom have scored candidates" | absent |
-| R17 | `Retry-After` on 503 | absent [0 hits] |
-| R18 | Startup self-test in `/api/v1/health` (one recommend, with its latency) | absent |
+| R10 | `/api/v1/mirror/status` reports `age_days` + `max_updated` | **already shipped** — I mis-reported it as absent; the gate now asserts it |
+| R11 | weak ETag + 304 revalidation, and no per-request timing in the SSR payload | **done** — body-hash validator inside the compression layer; `/recommend`, `/about`, `/` all revalidate to `304/0`. The recommend page never could: its boot JSON embedded `took_ms`, which is a bug in its own right (one URL, different bytes), so `page_meta()` strips it and `pool_cached`. Measured: `W/"ee8d5b17fe27430d"` → `304`, 0 bytes |
+| R12 | `X-Kindred-Mirror-Version` on every response | **already shipped** (one middleware); gate asserts the header |
+| R13 | pages are `noindex` | **already shipped** — actually site-wide, which is a conflict with R2: the same meta tag that keeps 116k thin duplicates out of Google also keeps `/about` out |
+| R14 | copy results as CSV | **already shipped** in `Results.svelte` |
+| R15 | movement since the last weight change | **done** — `snapshotOrder()` on weight/algo/preset change, `move` prop on the blurb, `▲12`/`▼3` badge; the gate asserts the badge is in the shipped bundle. Client-side by design: the server never sees the previous ranking |
+| R16 | "considered N candidate works — X sharing a seed tag, Y among neighbour tags, Z co-bookmarked" | **done** — server-rendered from `meta.pool`, which already carried the numbers |
+| R17 | `Retry-After` on 503 | **already shipped** (5 s) |
+| R18 | health reports a real probe, not a pointer | **done** — the startup warm-up's own result is recorded (`self_test {seed, items, took_ms, ok}`); measured 17.6 s cold on this host, which is the honest number |
 
 ### The six ideas from the sweep worth naming here
 
@@ -374,3 +379,39 @@ features in `concord.polarisocial.xyz/projects/kindred` — see
 `docs/BRAINSTORM-INTAKE-2026-11-07.md` for what went where and why over SQL rather
 than the API. Concord is the triage surface; this file stays the record of what is
 *decided*.
+
+## Disposition of every remaining open row (2026-11-07)
+
+The mission's rule is that a row is either implemented with a check or refused with
+the reason it cannot be. Below is every row that is neither, with the honest category:
+**refused** (cannot be done on the available data, with the number that says so),
+**blocked** (needs a decision only the owner can make), or **open** (doable, not
+refused — with what the work actually is).
+
+### Refused, on a measurement
+
+| row | refusal |
+| --- | --- |
+| **A8** opposing authors | Measured before promising, as the brainstorm asked. Among 150 readers with ≥20 interactions there are 341,256 work pairs sharing **exactly one** reader (74.9%), 16,601 sharing two (4.9%), 12,922 sharing three or more (3.8%), max 16. An "opposed" verdict needs a pair whose shared-reader count is distinguishable from its marginals at expected ≥ 5 — almost nothing in this corpus qualifies, so an author-level repel page would print noise with a confident face. Second, independent blocker: `work_authors` is **empty (0 rows)**, so an author cannot be joined to their works in SQL at all; the in-memory index is the only path. Recorded, not stubbed. |
+| **F1, F2, F3, F4, F6** owner gravity | Blocked by F5, and the block is measured: the profile holds 35 tags drawn from 3 works, **all with `evidence = 0`**, so `owner_taste = 0/0`. SPEC §6a now forces `g = 0` until ≥100 evidenced tags from ≥20 works. Implementing F1–F4 against a zero profile would ship a signal that is always zero while claiming to exist — the exact dishonesty the gravity section was written to prevent. |
+
+### Blocked on a decision (owner)
+
+| row | what the decision is |
+| --- | --- |
+| **F5** rebuild the profile from bookmarks | The precondition for all of F1–F6. Needs to know which reader row in the mirror is the owner's (or a bookmark export to serve from a deploy-side file). Both are product decisions about *whose* taste the site leans towards, not engineering ones. |
+| **R13 vs R2** | Discovered while checking R13: `noindex` is **site-wide** in `web/index.html`, not per-page. That keeps 116k thin AO3 duplicates out of Google — and also keeps `/about`, `/fandoms` and every landing page out, which makes R2 (OG tags, sitemap, canonical) pointless until the policy is per-page. One of the two rows has to give. |
+
+### Open — doable, not refused
+
+| row | what it is, and why it is not done today |
+| --- | --- |
+| **A7** opposing fandoms | W1 already restricts opposition to within one tag type, and fandom *is* a type, so `/neighbours?tag=<fandom>&mode=repel` already returns fandom↔fandom rows. The unbuilt half is rolling the freeform-tag edges up to a fandom-level verdict — a different computation (pairwise over 2,716 fandoms), not a different page. |
+| **A9** opposing works | The co-reader numbers above say the signal exists at the top (12,922 pairs with ≥3 shared readers, max 16); what is missing is the tag-neighbour set per work, which needs the pool cache warmed per seed. Doable in one pass over the cached pools. |
+| **A10** more-like-this, less-like-that | Rank difference of two pools with a negative seed. Mechanical once A9's pool reuse exists; the engine already ranks a pool with arbitrary weights. |
+| **B12** per-algorithm budget and kill switch | Needs the eight algorithms measured under the same warm conditions (W3 measured the *pool*, not each algorithm), then a stated ceiling per algorithm and a config refusal. Measurement first, as always. |
+| **R1** FTS5 search rewrite | The real gap: `Index::search` is a substring match on title/authors in kudos order. FTS5 needs a new table built offline from the mirror (not a new runtime dependency — SQLite already ships FTS5), plus a gate check that a tag-only query returns tag matches. Sized as its own session, not a patch. |
+| **R3** session taste | Client-side only (localStorage), shares the R15 snapshot machinery. |
+| **R4** constrained surprise, **R5** precomputed lists | Both are build-time jobs over the corpus; R5 is the one that makes the home page alive without a seed. |
+| **R8** limiter coverage | `/works/{id}` and the HTML `/recommend` are unguarded while `/api/v1/recommend` is limited. Small, but it changes behaviour under load, so it wants the load test in the same change. |
+| **R19–R24** | WCAG AA with a CI check, landing-page explanations, feeds for computed lists, `/stats`, the daily pick, "read the room". Each is independent; R19 is the one with a compliance edge and should go first. |

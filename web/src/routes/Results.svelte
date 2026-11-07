@@ -29,6 +29,26 @@
   let error = $state(null);
   let copied = $state('');
 
+  // Rank before the last weight/algo change, so movement is about the *mix* and not
+  // about the filters or a reload (R15).
+  let previous = $state(null);
+
+  function snapshotOrder() {
+    const m = new Map();
+    ranked.forEach((it, i) => m.set(it.id, i + 1));
+    previous = m;
+  }
+
+  const movement = $derived.by(() => {
+    const m = new Map();
+    if (!previous) return m;
+    ranked.forEach((it, i) => {
+      const was = previous.get(it.id);
+      if (was !== undefined && was !== i + 1) m.set(it.id, was - (i + 1));
+    });
+    return m;
+  });
+
   const filtered = $derived(applyFilters(items, filters));
   const ranked = $derived(rerank(filtered, spec, normalise(weights)));
   const visible = $derived(ranked.slice(0, shown));
@@ -89,10 +109,12 @@
   });
 
   function setWeights(next) {
+    snapshotOrder();
     weights = normalise(next);
   }
 
   function pickAlgo(name) {
+    snapshotOrder();
     algo = name;
     const w = algoWeights(spec, name);
     weights = normalise(w || DEFAULT_SPEC.defaults);
@@ -101,6 +123,7 @@
 
   function applyPreset(key) {
     // A preset is a manual override of the algorithm's mix.
+    snapshotOrder();
     algo = '';
     weights = normalise(PRESETS[key].weights);
   }
@@ -191,7 +214,13 @@
 
         <ul class="work index group">
           {#each visible as item (item.id)}
-            <WorkBlurb work={item} score={item.rerank_score} rank={item.raw_rank + 1} evidence={item.evidence} />
+            <WorkBlurb
+              work={item}
+              score={item.rerank_score}
+              rank={item.raw_rank + 1}
+              evidence={item.evidence}
+              move={movement.get(item.id) ?? null}
+            />
           {/each}
         </ul>
 

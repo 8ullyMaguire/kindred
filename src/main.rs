@@ -296,6 +296,7 @@ fn main() -> anyhow::Result<()> {
         catalog,
         assoc: Arc::new(kindred_rs::state::Assoc::new()),
         pool_cache: Arc::new(kindred_rs::pool_cache::PoolCache::new()),
+        self_test: Arc::new(RwLock::new(kindred_rs::state::SelfTest::default())),
         cfg: cfg.clone(),
     });
 
@@ -334,13 +335,36 @@ fn main() -> anyhow::Result<()> {
                             seed,
                             &engine::RecReq::new(5, 400, cfg.tune.clone()),
                         ) {
-                            Ok(r) => tracing::info!(
-                                seed,
-                                items = r.items.len(),
-                                took_ms = r.meta.took_ms,
-                                "recommendation path warmed"
-                            ),
-                            Err(e) => tracing::warn!(error = %e, "warm-up recommendation failed"),
+                            Ok(r) => {
+                                tracing::info!(
+                                    seed,
+                                    items = r.items.len(),
+                                    took_ms = r.meta.took_ms,
+                                    "recommendation path warmed"
+                                );
+                                // The result of that recommendation IS the self-test:
+                                // the same call, recorded instead of discarded, so
+                                // health can report a latency a reader would recognise.
+                                if let Ok(mut slot) = loader_state.self_test.write() {
+                                    *slot = kindred_rs::state::SelfTest {
+                                        seed,
+                                        items: r.items.len(),
+                                        took_ms: r.meta.took_ms,
+                                        ok: !r.items.is_empty(),
+                                    };
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!(error = %e, "warm-up recommendation failed");
+                                if let Ok(mut slot) = loader_state.self_test.write() {
+                                    *slot = kindred_rs::state::SelfTest {
+                                        seed,
+                                        items: 0,
+                                        took_ms: 0,
+                                        ok: false,
+                                    };
+                                }
+                            }
                         }
                     }
                     loader_state.ready.store(true, Ordering::SeqCst);

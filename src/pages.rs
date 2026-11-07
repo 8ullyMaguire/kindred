@@ -140,7 +140,7 @@ async fn work_page(
             "route": "work",
             "work": card,
             "recommendations": rec.items,
-            "meta": rec.meta,
+            "meta": page_meta(&rec.meta),
         }))
     })
     .await;
@@ -163,6 +163,19 @@ async fn work_page(
         }
         Err(e) => error_page(&state, e),
     }
+}
+
+/// The boot payload must be a function of the URL and the corpus, or the page is
+/// uncacheable and fails its own ETag: `took_ms` and `pool_cached` differ between two
+/// requests for the same URL. They stay in the API and the logs, where a client is
+/// asking about *this* request rather than about the page.
+fn page_meta(meta: &crate::model::RecMeta) -> serde_json::Value {
+    let mut v = serde_json::to_value(meta).unwrap_or(serde_json::Value::Null);
+    if let Some(o) = v.as_object_mut() {
+        o.remove("took_ms");
+        o.remove("pool_cached");
+    }
+    v
 }
 
 async fn recommend_page(
@@ -202,11 +215,21 @@ async fn recommend_page(
                 .with_algo(algo)
                 .with_overrides(overrides),
         )?;
+        // The coverage sentence (R16): what the pool actually contained, in words,
+        // so "only nine results" reads as a fact about the corpus rather than a bug.
+        // Every number is already in `meta.pool`; rendering it is the whole feature.
+        let pool = &rec.meta.pool;
+        let coverage = format!(
+            "considered {} candidate works — {} sharing a seed tag, {} among neighbour tags, {} co-bookmarked — and returned {}",
+            pool.scored, pool.tag_candidates, pool.neighbour_candidates, pool.collab_candidates,
+            pool.returned
+        );
         Ok(json!({
             "route": "recommend",
             "seed": rec.seed,
             "items": rec.items,
-            "meta": rec.meta,
+            "meta": page_meta(&rec.meta),
+            "coverage": coverage,
         }))
     })
     .await;
