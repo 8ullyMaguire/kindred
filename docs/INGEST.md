@@ -82,7 +82,10 @@ Persistent=true
 ```
 
 200 incomplete works × (3 s delay + fetch) ≈ 15–25 minutes, `Nice=15`,
-`IOSchedulingClass=idle`, `TimeoutStartSec=2h`. The reload it triggers is the server's
+`IOSchedulingClass=idle`, `TimeoutStartSec=3h`. Its `ExecStartPost` then runs
+`kindred-rs build-search` (~2.8 minutes), because search reads a snapshot of the mirror and
+a harvest that search never sees is half a harvest. The step only runs if the ingest
+succeeded: a refused harvest changed nothing to rebuild. The reload it triggers is the server's
 business, not the timer's: the server sees `data_version` move and rebuilds.
 
 ## Measured, 2026-11-07

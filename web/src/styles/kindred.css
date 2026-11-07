@@ -447,3 +447,24 @@ table.evidence th { font-weight: normal; color: var(--ink-faint); }
   .blurb ul.required-tags { position: static; display: flex; margin-bottom: 0.3em; }
   .work-page .title { font-size: 1.5em; }
 }
+
+/* ---------------------------------------------------------------- search page
+   The rail is the language's own table (src/searchq.rs FIELDS), rendered rather than
+   re-typed: a reader learns `words:>50000` by seeing it, and a copy of the list in the
+   CSS or the markup would drift from the parser. */
+.search-page .search-help { margin: 0.75em 0 1em; }
+.search-page .search-help summary { cursor: pointer; font-size: 0.85em; color: var(--ink-soft); }
+.field-rail { display: grid; grid-template-columns: repeat(auto-fill, minmax(15em, 1fr));
+  gap: 0.15em 1em; list-style: none; padding: 0.6em 0; margin: 0; font-size: 0.8em; }
+.field-rail code { color: var(--ink); }
+.suggestions { list-style: none; margin: 0.3em 0 0; padding: 0; display: flex; gap: 0.4em; flex-wrap: wrap; }
+.suggestions button { font: inherit; font-size: 0.8em; cursor: pointer;
+  background: var(--bg-soft, #f6f6f4); border: 1px solid var(--line); border-radius: 3px; padding: 0.2em 0.5em; }
+.search-meta { display: flex; justify-content: space-between; align-items: baseline; gap: 1em; }
+.search-meta .sort { font-size: 0.8em; color: var(--ink-soft); display: flex; gap: 0.4em; align-items: center; }
+.facets { display: flex; flex-wrap: wrap; gap: 0.35em; margin: 0.5em 0 1em; }
+.facet { font-size: 0.78em; text-decoration: none; border: 1px solid var(--line);
+  border-radius: 999px; padding: 0.15em 0.6em; color: var(--ink-soft); }
+.facet:hover { border-color: var(--accent, #6b4f9e); color: var(--ink); }
+.facet .count { color: var(--ink-faint); margin-left: 0.3em; font-variant-numeric: tabular-nums; }
+.pager { display: flex; gap: 1em; align-items: center; justify-content: center; margin: 1.5em 0; }

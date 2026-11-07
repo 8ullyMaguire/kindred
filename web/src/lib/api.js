@@ -38,7 +38,12 @@ export const api = {
   tag: (id) => get(`/api/v1/tags/${id}`),
   tags: (q, limit = 20) => get(`/api/v1/tags?q=${encodeURIComponent(q)}&limit=${limit}`),
   fandoms: (limit = 500) => get(`/api/v1/fandoms?limit=${limit}`),
-  search: (q, limit = 50) => get(`/api/v1/search?q=${encodeURIComponent(q)}&limit=${limit}`),
+  search: (q, limit = 25, opts = {}) => {
+    const p = new URLSearchParams({ q, limit: String(limit) });
+    if (opts.sort) p.set('sort', opts.sort);
+    if (opts.page) p.set('page', String(opts.page));
+    return get(`/api/v1/search?${p.toString()}`);
+  },
   recommend: (seed, n = 24, tune = 'full', algo = '') =>
     get(
       `/api/v1/recommend?seed=${encodeURIComponent(seed)}&n=${n}&tune=${tune}` +

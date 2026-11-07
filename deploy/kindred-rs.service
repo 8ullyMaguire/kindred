@@ -5,6 +5,12 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# Measured: RSS grew 183 -> 408 -> 488 -> 521 MB across three consecutive gate runs, and
+# stopped climbing only when this was set. Each run builds recommendation pools on tokio
+# worker threads; glibc gives every thread its own arena and keeps the freed pages. Two
+# arenas bound it; the load test's growth rule is what would catch a real leak.
+Environment=MALLOC_ARENA_MAX=2
+Environment=MALLOC_TRIM_THRESHOLD_=131072
 Type=simple
 # The port runs as the owner of the corpus for now. The Go service runs as
 # `kindre` with an ACL; before the cutover the mirror must either move to a

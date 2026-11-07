@@ -67,7 +67,7 @@ own, so a reader who knows AO3 can use it without learning a new interface.
 | path | content |
 |---|---|
 | `/` | search + seed form, corpus facts, example seeds |
-| `/search?q=&page=` | **what ships today:** case-insensitive substring over `title` and `authors`, ordered by kudos, paginated. **Not implemented:** summary text, tag search, and every filter. This row previously promised "title/author/summary, filters" — it described a feature that was never built (see REVIEW-2026-11-07, R1) |
+| `/search?q=&page=&sort=` | **shipped:** FTS5 over title/authors/summary with bm25, six tag types with comparators and ranges, calendar windows, `-`/`!`/`NOT` negation, `\|`/`OR`, parentheses, field groups (`fandom:(a \| b)`) and trailing-`*` prefixes; the language and the SQL it becomes are `src/searchq.rs`, the snapshot is `src/search_db.rs` (505 MB, built by `kindred-rs build-search`, rebuilt as the ingest's post step). `sort=` accepts relevance/kudos/hits/bookmarks/words/updated. **Refused, named:** `sort=comments` (no column), `sort=posted` (no date), `crossover:` (no flag — write a fandom group), stemming (no porter tokeniser in the snapshot). Parity table and measurements in `docs/SEARCH.md` |
 | `/works/{id}` | AO3-style work page: blurb, tags by type, summary, stats, recommendations |
 | `/tags/{id}` | tag description + works list + related tags |
 | `/fandoms` | fandom index (shape-derived, cached) |

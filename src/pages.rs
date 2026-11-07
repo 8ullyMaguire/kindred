@@ -97,27 +97,140 @@ async fn search_page(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let query = q.get("q").cloned().unwrap_or_default();
+    let sort_raw = q.get("sort").cloned().unwrap_or_default();
+    let page: usize = q
+        .get("page")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1)
+        .max(1);
+
     if query.trim().is_empty() {
+        // An empty box is a search page, not an error: it carries the rail that explains
+        // the language, which is how a reader learns that `words:>50000` exists.
         return render(
             &state,
             "Search — Kindred",
-            &json!({"route": "search", "q": "", "works": [], "note": "Type a title or author"}),
+            &json!({
+                "route": "search",
+                "q": "",
+                "sort": crate::searchq::Sort::Relevance.name(),
+                "total": 0,
+                "works": [],
+                "facets": [],
+                "understood": [],
+                "fields": crate::searchq::field_hints()
+                    .into_iter()
+                    .map(|(f, ex)| json!({"field": f, "example": ex}))
+                    .collect::<Vec<_>>(),
+            }),
             "",
         );
     }
-    let query_for_search = query.clone();
-    let payload = blocking(state.clone(), move |s| search_payload(s, &query_for_search, 50)).await;
+
+    let q_for = query.clone();
+    let sort_for = sort_raw.clone();
+    let payload = blocking(state.clone(), move |s| {
+        let sort = if sort_for.trim().is_empty() {
+            None
+        } else {
+            Some(crate::searchq::Sort::parse(&sort_for).map_err(crate::error::AppError::BadRequest)?)
+        };
+        search_payload(s, &q_for, sort, page, 25, true)
+    })
+    .await;
+
     match payload {
         Ok(mut boot) => {
             boot["route"] = json!("search");
-            let ssr = boot["works"]
-                .as_array()
-                .map(|cards| cards_to_ssr(cards, "Works matching your search"))
-                .unwrap_or_default();
+            boot["fields"] = json!(crate::searchq::field_hints()
+                .into_iter()
+                .map(|(f, ex)| json!({"field": f, "example": ex}))
+                .collect::<Vec<_>>());
+            boot["prev"] = json!(page.saturating_sub(1));
+            boot["next"] = json!(page + 1);
+            let total = boot["total"].as_i64().unwrap_or(0);
+            let heading = if total == 0 {
+                "No works match that search".to_string()
+            } else {
+                format!("{total} works")
+            };
+            let body = if total == 0 {
+                empty_state_ssr(&query)
+            } else {
+                boot["works"]
+                    .as_array()
+                    .map(|cards| cards_to_ssr(cards, &heading))
+                    .unwrap_or_default()
+            };
+            let ssr = format!("{}{}", search_rail_ssr(), body);
             render(&state, &format!("Search: {query} — Kindred"), &boot, &ssr)
         }
+        // A query the parser refuses is a page, not a 400: the reader is mid-sentence and
+        // owes a correction, not an error document.
+        Err(crate::error::AppError::BadRequest(msg)) => render(
+            &state,
+            "Search — Kindred",
+            &json!({
+                "route": "search",
+                "q": query,
+                "sort": crate::searchq::Sort::Relevance.name(),
+                "total": 0,
+                "works": [],
+                "facets": [],
+                "understood": [],
+                "error": msg,
+                "fields": crate::searchq::field_hints()
+                    .into_iter()
+                    .map(|(f, ex)| json!({"field": f, "example": ex}))
+                    .collect::<Vec<_>>(),
+            }),
+            &format!(
+                "{}<section class=\"empty\"><h2>That query needs a fix</h2><p>{}</p></section>",
+                search_rail_ssr(),
+                esc(&msg)
+            ),
+        ),
         Err(e) => error_page(&state, e),
     }
+}
+
+/// The query rail, server-rendered.
+///
+/// It lives in the markup rather than only in the hydrated component because the site
+/// promises a no-JS reading path: a reader with JavaScript off should still learn that
+/// `words:&gt;50000` exists. The list is `searchq::field_hints`, so the rail cannot drift
+/// from the parser.
+fn search_rail_ssr() -> String {
+    let items: String = crate::searchq::field_hints()
+        .into_iter()
+        .map(|(field, example)| {
+            format!(
+                "<li><code>{}</code> <span class=\"muted\">{}</span></li>",
+                esc(field),
+                esc(example)
+            )
+        })
+        .collect();
+    format!(
+        "<details class=\"search-help\" id=\"search-help\"><summary>What can I type?</summary>\
+         <ul class=\"field-rail\">{items}</ul>\
+         <p class=\"hint\">Terms are ANDed and join with <code>|</code> for OR; a leading \
+         <code>-</code> excludes; <code>( … )</code> groups. A bare word searches titles, \
+         authors and summaries. Quote anything with spaces: <code>fandom:&quot;Harry Potter&quot;</code>.</p>\
+         </details>"
+    )
+}
+
+/// The "nothing matched" body: it says what was asked, so a reader can see which term to
+/// drop. A bare "no results" leaves them guessing which of three filters did it.
+fn empty_state_ssr(query: &str) -> String {
+    format!(
+        "<section class=\"empty\" data-empty=\"search\"><h2>No works match</h2>\
+         <p>Nothing in the mirror matches <code>{}</code>. Try dropping a term, \
+         or widening a number: <code>words:&gt;50000</code> instead of \
+         <code>words:&gt;200000</code>.</p></section>",
+        esc(query)
+    )
 }
 
 async fn work_page(

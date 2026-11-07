@@ -344,6 +344,101 @@ fi
 
 has "$(body "$BASE/recommend?seed=ao3_work:30788489")" 'took_ms' && bad "R11: page still embeds per-request timing" || ok "R11: boot payload has no per-request timing"
 
+# --- Search: the language, against the deployed snapshot ---------------------
+# Every check here asks the running server a question a reader would, and reads the
+# answer out of the JSON. A filter that does not narrow the set is not a filter.
+sj() { curl -s --max-time 60 "$BASE/api/v1/search?$1" 2>/dev/null; }
+stot() { printf '%s' "$1" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("total",-1))' 2>/dev/null || echo -1; }
+
+if [ -f "$(python3 - <<'PY'
+import os
+print(os.path.expanduser("~/.cache/kindred-rs/search.db"))
+PY
+)" ]; then
+  ok "search snapshot present"
+  base_q=$(sj 'q=coffee&limit=1'); base_n=$(stot "$base_q")
+  filtered=$(sj 'q=coffee%20freeform%3A%22slow%20burn%22&limit=1'); filtered_n=$(stot "$filtered")
+  if [ "$base_n" -gt 0 ] && [ "$filtered_n" -ge 0 ] && [ "$filtered_n" -lt "$base_n" ]; then
+    ok "a tag filter narrows the result set ($filtered_n < $base_n)"
+  else
+    bad "tag filter did not narrow ($filtered_n vs $base_n)"
+  fi
+
+  short=$(sj 'q=words%3A%3C1000&limit=20&sort=words')
+  short_ok=$(printf '%s' "$short" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+w=d.get("works",[])
+print("yes" if w and all(x.get("words",0) < 1000 for x in w) else "no")' 2>/dev/null || echo no)
+  [ "$short_ok" = "yes" ] && ok "words:<1000 returns only short works" || bad "words:<1000 leaked a long work"
+
+  neg_base=$(sj 'q=freeform%3A%22slow%20burn%22&limit=1'); neg_base_n=$(stot "$neg_base")
+  neg=$(sj 'q=freeform%3A%22slow%20burn%22%20-freeform%3A%22fluff%22&limit=1'); neg_n=$(stot "$neg")
+  if [ "$neg_base_n" -gt 0 ] && [ "$neg_n" -ge 0 ] && [ "$neg_n" -lt "$neg_base_n" ]; then
+    ok "a negated tag removes matches ($neg_n < $neg_base_n)"
+  else
+    bad "negated tag did not remove anything ($neg_n vs $neg_base_n)"
+  fi
+
+  sorted=$(sj 'q=freeform%3A%22slow%20burn%22&sort=kudos&limit=3&facets=1')
+  sorted_ok=$(printf '%s' "$sorted" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+w=d.get("works",[])
+k=[x.get("kudos",0) for x in w]
+print("yes" if len(k)>=2 and k==sorted(k,reverse=True) else "no")' 2>/dev/null || echo no)
+  [ "$sorted_ok" = "yes" ] && ok "sort=kudos returns descending kudos" || bad "sort=kudos did not order by kudos"
+  has "$sorted" '"facets"' && [ "$(printf '%s' "$sorted" | python3 -c 'import json,sys;print(len(json.load(sys.stdin).get("facets",[])))')" -gt 0 ] \
+    && ok "facets are returned for a broad query" || bad "no facets for a broad query"
+
+  # Boolean structure: OR widens, a group is negatable, and a field group makes every
+  # bare word inside that field. AO3 accepts `|` and `( … )`; so must this.
+  a=$(sj "q=freeform%3A%22slow%20burn%22&limit=1"); a_n=$(stot "$a")
+  b=$(sj "q=freeform%3A%22fluff%22&limit=1"); b_n=$(stot "$b")
+  either=$(sj "q=%28freeform%3A%22slow%20burn%22%20%7C%20freeform%3A%22fluff%22%29&limit=1"); either_n=$(stot "$either")
+  if [ "$either_n" -gt "$a_n" ] && [ "$either_n" -gt "$b_n" ]; then
+    ok "an OR group returns more than either branch ($either_n > $a_n, $b_n)"
+  else
+    bad "OR did not widen the set ($either_n vs $a_n / $b_n)"
+  fi
+
+  # (A | B) -B must equal A -B: the same set, written two ways. The number is smaller
+  # than A alone because a work tagged both loses on the negation — which is the point.
+  grouped=$(sj "q=%28freeform%3A%22slow%20burn%22%20%7C%20freeform%3A%22fluff%22%29%20-freeform%3A%22fluff%22&limit=1"); grouped_n=$(stot "$grouped")
+  direct=$(sj "q=freeform%3A%22slow%20burn%22%20-freeform%3A%22fluff%22&limit=1"); direct_n=$(stot "$direct")
+  if [ "$grouped_n" -eq "$direct_n" ] && [ "$grouped_n" -lt "$a_n" ]; then
+    ok "(A | B) -B equals A -B ($grouped_n)"
+  else
+    bad "group negation gave $grouped_n, expected $direct_n"
+  fi
+
+  fg=$(sj "q=fandom%3A%28%22harry%20potter%22%20%7C%20%22naruto%22%29&limit=1"); fg_n=$(stot "$fg")
+  fg1=$(sj "q=fandom%3A%22harry%20potter%22&limit=1"); fg1_n=$(stot "$fg1")
+  if [ "$fg_n" -gt "$fg1_n" ]; then
+    ok "a field group ORs its bare words ($fg_n > $fg1_n)"
+  else
+    bad "field group did not widen ($fg_n vs $fg1_n)"
+  fi
+
+  ranknote=$(sj "q=fandom%3A%22harry%20potter%22%20%7C%20coffee&limit=1")
+  has "$ranknote" '"ranking":"popularity"' && has "$ranknote" 'ranking_note' \
+    && ok "text inside an OR reports that it cannot be ranked by bm25" \
+    || bad "OR-with-text did not report its ranking"
+
+  unknown=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "$BASE/api/v1/search?q=x&sort=comments")
+  [ "$unknown" = "400" ] && ok "an unknown sort is refused with 400" || bad "unknown sort answered $unknown"
+
+  none=$(sj 'q=zzzqqxwv&limit=5'); none_n=$(stot "$none")
+  [ "$none_n" = "0" ] && ok "a query with no hits reports total 0" || bad "no-hit query reported total $none_n"
+
+  page=$(body "$BASE/search?q=zzzqqxwv")
+  has "$page" "No works match" && ok "the HTML search page renders its empty state" || bad "search empty state missing"
+  rail=$(body "$BASE/search?q=x")
+  has "$rail" "field-rail" && ok "the search page carries the field rail" || bad "no field rail on /search"
+else
+  bad "no search snapshot at ~/.cache/kindred-rs/search.db"
+fi
+
 # The writer that replaced kindling. Its absence is not a warning: with kindling
 # archived, this binary is the only thing that can grow the corpus.
 if [ -x /usr/local/bin/kindred-ingest ]; then

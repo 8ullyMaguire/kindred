@@ -37,6 +37,7 @@ pub fn router(state: SharedState) -> Router {
         .route("/api/v1/tags/{id}", get(tag))
         .route("/api/v1/fandoms", get(fandoms))
         .route("/api/v1/search", get(search))
+        .route("/api/v1/tags/suggest", get(tag_suggest))
         .route("/api/v1/recommend", get(recommend).post(recommend_post))
         .route("/api/v1/rerank", post(rerank_handler))
         .route("/api/v1/rerank/spec", get(spec_handler));
@@ -96,6 +97,9 @@ async fn health(State(state): State<SharedState>) -> Response {
         // question. `reloads` moves only on a completed rebuild; `reloading` says a
         // build is in flight, which is when latency is worth explaining rather than
         // investigating.
+        // The search snapshot is a second corpus-derived artefact; a reader who asks
+        // "is search working?" deserves the same answer shape as the mirror.
+        "search": search_status(&state),
         "mirror_reload": json!({
             "reloads": state.reloads.load(std::sync::atomic::Ordering::Relaxed),
             "last_ms": state.last_reload_ms.load(std::sync::atomic::Ordering::Relaxed),
@@ -326,17 +330,117 @@ async fn search(
     if query.trim().is_empty() {
         return Err(AppError::BadRequest("q= is required".into()));
     }
-    let limit: usize = q.get("limit").and_then(|v| v.parse().ok()).unwrap_or(50).min(100);
-    let payload = blocking(state, move |s| search_payload(s, &query, limit)).await?;
+    let sort = match q.get("sort") {
+        Some(s) if !s.trim().is_empty() => {
+            Some(crate::searchq::Sort::parse(s).map_err(AppError::BadRequest)?)
+        }
+        _ => None,
+    };
+    let page: usize = q
+        .get("page")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1)
+        .max(1);
+    // A limit of zero would return an empty page and a page number that goes nowhere; a
+    // limit of a million would let one request read the whole corpus.
+    let limit: usize = q
+        .get("limit")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(50)
+        .clamp(1, 100);
+    let want_facets = matches!(q.get("facets").map(String::as_str), Some("1") | Some("true"));
+    let payload = blocking(state, move |s| {
+        search_payload(s, &query, sort, page, limit, want_facets)
+    })
+    .await?;
     Ok(Json(payload).into_response())
 }
 
-pub fn search_payload(state: &AppState, query: &str, limit: usize) -> AppResult<serde_json::Value> {
+/// One search, in the language `src/searchq.rs` documents.
+///
+/// Falls back to the index's substring scan **only** when no search snapshot exists, and
+/// says so in `degraded`: a fallback that looks like the real thing is how a weaker
+/// search passes for a stronger one.
+/// The snapshot's `meta`, cached for a minute.
+///
+/// Opening a 505 MB database on every health check is how a monitoring probe becomes a
+/// load source: the cached value costs nothing and can be a minute stale, which for a
+/// build stamp is not stale at all.
+fn search_status(state: &AppState) -> serde_json::Value {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static CACHE: Mutex<Option<(Instant, serde_json::Value)>> = Mutex::new(None);
+
+    let mut guard = match CACHE.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if let Some((at, value)) = guard.as_ref() {
+        if at.elapsed() < Duration::from_secs(60) {
+            return value.clone();
+        }
+    }
+    let value = match crate::search_db::describe(&state.cfg.search_db) {
+        Ok(meta) => json!({"ok": true, "meta": meta}),
+        Err(_) => json!({"ok": false, "path": state.cfg.search_db.display().to_string()}),
+    };
+    *guard = Some((Instant::now(), value.clone()));
+    value
+}
+
+pub fn search_payload(
+    state: &AppState,
+    raw: &str,
+    sort: Option<crate::searchq::Sort>,
+    page: usize,
+    limit: usize,
+    want_facets: bool,
+) -> AppResult<serde_json::Value> {
     let index = state.index().ok_or(AppError::Warming)?;
-    let works = index.search(query, limit);
-    let ids: Vec<i64> = works.iter().map(|w| w.id).collect();
-    let tags = state.corpus.tags_for_works(&ids)?;
-    let summaries = state.corpus.summaries(&ids)?;
+    let mut query = crate::searchq::parse(raw).map_err(AppError::BadRequest)?;
+    if let Some(sort) = sort {
+        query.sort = sort;
+    }
+    query.limit = limit;
+    query.offset = (page - 1) * limit;
+
+    let mut degraded: Option<String> = None;
+    // Whether relevance was available, and the sentence to print when it was not. A page
+    // ordered by popularity because the text sat inside an OR must say so rather than
+    // let its reader believe the order is meaningful.
+    let mut ranking = crate::searchq::Ranking::None;
+    let (ids, total, facets, took_ms) = if crate::search_db::available(&state.cfg.search_db) {
+        let q = query.clone();
+        let path = state.cfg.search_db.clone();
+        let res = crate::search_db::search(&path, &q)?;
+        ranking = res.ranking;
+        let facets = if want_facets {
+            crate::search_db::facets(&path, &q, 8)?
+        } else {
+            Vec::new()
+        };
+        (res.ids, res.total, facets, res.took_ms)
+    } else {
+        // No snapshot: substring title/author match, kudos order. Named, not hidden.
+        degraded = Some(format!(
+            "no search index at {} — this is a title/author substring match, not the \
+             full language; run `kindred-rs build-search`",
+            state.cfg.search_db.display()
+        ));
+        let hits = index.search(raw, limit);
+        let ids: Vec<i64> = hits.iter().map(|w| w.id).collect();
+        let total = ids.len() as i64;
+        (ids, total, Vec::new(), 0)
+    };
+
+    // One bulk read for the page's tags and summaries, not one per work: the search
+    // snapshot carries no tag text, and 50 round trips per query is how a 20 ms search
+    // measures 400 ms.
+    let works: Vec<&crate::model::WorkLite> =
+        ids.iter().filter_map(|id| index.work(*id)).collect();
+    let page_ids: Vec<i64> = works.iter().map(|w| w.id).collect();
+    let tags = state.corpus.tags_for_works(&page_ids)?;
+    let summaries = state.corpus.summaries(&page_ids)?;
     let cards: Vec<WorkCard> = works
         .iter()
         .map(|w| {
@@ -347,13 +451,59 @@ pub fn search_payload(state: &AppState, query: &str, limit: usize) -> AppResult<
             )
         })
         .collect();
+
     Ok(json!({
-        "q": query,
+        "q": raw,
+        "sort": query.sort.name(),
+        "ranking": ranking.name(),
+        "ranking_note": ranking.note(),
+        "page": page,
+        "limit": limit,
+        "total": total,
         "count": cards.len(),
+        "took_ms": took_ms,
+        "understood": query.describe(),
+        "facets": facets
+            .iter()
+            .map(|(kind, name, n)| json!({"kind": kind, "name": name, "count": n}))
+            .collect::<Vec<_>>(),
         "works": cards,
-        "scope": ["title", "authors"],
-        "note": "summary text is not searched in this port",
+        "scope": ["title", "authors", "summary", "tags", "numbers", "dates"],
+        "degraded": degraded,
     }))
+}
+
+/// Tag completion for the search box. `?q=` is a prefix, not a query.
+async fn tag_suggest(
+    State(state): State<SharedState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> AppResult<Response> {
+    let prefix = q.get("q").cloned().unwrap_or_default();
+    if prefix.trim().is_empty() {
+        return Err(AppError::BadRequest("q= is required".into()));
+    }
+    let limit: usize = q
+        .get("limit")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(8)
+        .clamp(1, 25);
+    let path = state.cfg.search_db.clone();
+    if !crate::search_db::available(&path) {
+        return Ok(Json(json!({"suggestions": [], "note": "no search index"})).into_response());
+    }
+    let hits = blocking(state, move |_s| {
+        crate::search_db::suggest(&path, prefix.trim(), limit).map_err(|e| {
+            crate::error::AppError::BadRequest(format!("tag suggestions unavailable: {e}"))
+        })
+    })
+    .await?;
+    Ok(Json(json!({
+        "suggestions": hits
+            .iter()
+            .map(|(kind, name, n)| json!({"kind": kind, "name": name, "works": n}))
+            .collect::<Vec<_>>()
+    }))
+    .into_response())
 }
 
 // ---------------------------------------------------------------- recommend

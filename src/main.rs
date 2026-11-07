@@ -182,6 +182,44 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("serve");
 
+    if cmd == "build-search" {
+        // Rebuilds the searchable snapshot from the mirror. Never touches the mirror's
+        // own file and never runs in the request path: the server only reads what this
+        // writes, and `--out` defaults beside the index cache.
+        // `--out` is this subcommand's own flag, so it is lifted out before the config
+        // parser sees the rest: `Config::from_args` refuses what it does not know, which
+        // is right, and would otherwise refuse this.
+        let mut rest: Vec<String> = Vec::new();
+        let mut out: Option<std::path::PathBuf> = None;
+        let mut i = 1;
+        while i < args.len() {
+            if args[i] == "--out" {
+                out = args.get(i + 1).map(std::path::PathBuf::from);
+                i += 2;
+            } else {
+                rest.push(args[i].clone());
+                i += 1;
+            }
+        }
+        let cfg = kindred_rs::config::Config::from_args(&rest)?;
+        let out = out.unwrap_or_else(|| cfg.search_db.clone());
+        let corpus = kindred_rs::corpus::Corpus::open(&cfg.corpus, 2)?;
+        let report = kindred_rs::search_db::build(&corpus, &out)?;
+        println!(
+            "search db: {} works, {} tag rows, {:.0} MB in {} ms \
+             (works {} ms, tags {} ms, index {} ms)",
+            report.works,
+            report.tags,
+            report.bytes as f64 / 1_048_576.0,
+            report.total_ms,
+            report.works_ms,
+            report.tags_ms,
+            report.index_ms
+        );
+        println!("written: {}", report.path.display());
+        return Ok(());
+    }
+
     if cmd == "arena-parity" {
         // W6's hard gate: replay the recorded comparisons and refuse to go further
         // if the ratings do not reproduce. Takes an explicit DB path because this

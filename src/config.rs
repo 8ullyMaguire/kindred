@@ -24,6 +24,9 @@ pub struct Config {
     pub state_db: Option<PathBuf>,
     /// AO3's media taxonomy (harvest-catalogue.json). `None` disables /media.
     pub catalog: Option<PathBuf>,
+    /// The searchable snapshot built by `build-search`. When it is missing, /search says
+    /// so and falls back to the index's substring scan rather than pretending.
+    pub search_db: PathBuf,
 }
 
 impl Config {
@@ -55,6 +58,8 @@ impl Config {
                 let p = PathBuf::from("/var/lib/kindred/kindred.db");
                 if p.is_file() { Some(p) } else { None }
             }),
+            search_db: env_path("KINDRED_SEARCH_DB")
+                .unwrap_or_else(crate::search_db::default_path),
             catalog: env_path("KINDRED_CATALOG").or_else(|| {
                 let p = PathBuf::from("/home/alvaro/kindling-data/harvest-catalog.json");
                 if p.is_file() { Some(p) } else { None }
@@ -78,6 +83,7 @@ impl Config {
                 }
                 "--corpus" => cfg.corpus = PathBuf::from(take(&mut i)?),
                 "--listen" => cfg.listen = take(&mut i)?,
+                "--search-db" => cfg.search_db = PathBuf::from(take(&mut i)?),
                 "--web-dir" => cfg.web_dir = PathBuf::from(take(&mut i)?),
                 "--mode" => cfg.mode = take(&mut i)?,
                 "--cache" => cfg.cache_file = PathBuf::from(take(&mut i)?),

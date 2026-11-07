@@ -20,6 +20,8 @@ pub mod pool_cache;
 pub mod pages_extra;
 pub mod reload;
 pub mod rerank;
+pub mod search_db;
+pub mod searchq;
 pub mod signals;
 pub mod state;
 pub mod state_db;

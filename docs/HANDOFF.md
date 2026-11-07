@@ -3,6 +3,54 @@
 2026-11-07 (evening). `docs/ROADMAP.md` holds the P1 parity table, the cutover
 record, and the archive criterion.
 
+## 2026-11-07, later: search speaks a language, and it has OR
+
+**What shipped.** `src/searchq.rs` — a total parser for a boolean query grammar (precedence
+`NOT` > `AND` > `OR`, juxtaposition is AND, `|`/`OR`, `&`/`AND`, `-`/`!`/`NOT`, parentheses,
+field groups, trailing-`*` prefixes) that compiles itself to SQL. `src/search_db.rs` — the
+snapshot it queries: its own 505 MB SQLite file, never `ATTACH`ed to the mirror, holding
+`works`, `tags` and an FTS5 index, built by `kindred-rs build-search` in 169 s. The search
+handler builds cards from one bulk read instead of 50 round trips; the page renders the
+field rail and the `understood` reading of the query server-side, so the no-JS path gets
+them too.
+
+**The correction that shaped it.** The first draft refused OR, on the argument that AO3 has
+none. AO3 does have `|` and parentheses — the user said so, and it is true. So the language
+has them, with the one honest consequence documented rather than hidden: bm25 is a property
+of a single `MATCH` expression, so when text sits inside an OR the query cannot be ranked by
+relevance. Those pages are ordered by kudos and the payload says
+`"ranking":"popularity"` with a `ranking_note`, printed above the results.
+
+**Measured.**
+
+```
+cargo test --offline                 81 passed, 0 failed
+gate http://127.0.0.1:8030           121 passed, 0 failed, 2 skipped
+gate https://kindred.polarisocial.xyz 121 passed, 1 failed, 2 skipped   <- load-test RSS
+```
+
+The one failure was real and is fixed: the first deployment measured **RSS 486 MB against a
+400 MB budget** after the load test, because every concurrent search request opened the
+505 MB snapshot with SQLite's default page cache. With `cache_size = -4096`, `mmap_size = 0`,
+`query_only = 1` and the health check caching the snapshot's `meta` for a minute, the same
+load test measures **254 MB, p50 6 ms, p95 115 ms, 120×200, 0×429**. Latency of the
+language itself: `coffee` 556 hits in 4 ms, `coffee freeform:"slow burn"` 99 in 5 ms,
+`(slow burn | fluff) words:>50000` 10 349 in 115 ms, `fandom:("harry potter" | "naruto")
+-kudos:<100` 27 in 214 ms.
+
+**Wired, not just tested.** `kindred-ingest.service` now runs `build-search` as its
+`ExecStartPost`, so the snapshot is rebuilt by the job that changed the mirror; the server
+opens the snapshot per request and `build-search` replaces it by rename, so no reload
+protocol was needed. 14 gate checks assert the language against the live corpus — including
+that an OR widens the set, that `(A | B) -B` equals `A -B`, and that OR-with-text reports
+`ranking: popularity`.
+
+**Deliberate refusals.** `sort=comments` and `sort=posted` name the missing column instead
+of quietly returning kudos order. `crossover:` names the missing flag and points at the
+fandom group that expresses the same question. No stemming: the snapshot's tokeniser is
+`unicode61`, and adding `porter` would fold `loving` into `love` at the cost of exact
+phrases — a measurable trade nobody has asked for yet.
+
 ## 2026-11-07, late: the ingest is kindred's
 
 kindling is **archived** (`/personal/documents/code/_archive/kindling-2026-11-07/`,
