@@ -144,6 +144,23 @@ rep=$(body "$BASE/neighbours?tag=slow%20burn&mode=repel")
 [ "$(cnt "$rep" 'lift ')" -ge 5 ] && ok "repel mode lists rows" || bad "repel mode: no rows"
 [ "$(cnt "$rep" 'lift 0\.00\|never together')" -ge 1 ] && ok "repel mode finds a genuinely absent tag" || bad "repel mode: no zero-lift rows"
 
+# W2: NPMI is bounded, weak pairs say so, and shrinkage does not touch a pair
+# with 592 shared works. Note the min=20 run: at the default min=200 the smallest
+# expectation in this mirror is ~20, so the under-powered branch is unreachable —
+# a gate that never enters the branch is not testing it.
+npmi_vals=$(printf '%s' "$nb" | grep -o 'NPMI -\{0,1\}[0-9][0-9.]*' | awk '{print $2}')
+n_npmi=$(printf '%s\n' "$npmi_vals" | grep -c . || true)
+[ "$n_npmi" -ge 3 ] && ok "neighbours carry NPMI ($n_npmi values)" || bad "neighbours: no NPMI values"
+oob=$(printf '%s\n' "$npmi_vals" | awk '$1 < -1.0001 || $1 > 1.0001' | head -1)
+[ -z "$oob" ] && ok "NPMI stays inside [-1,1]" || bad "NPMI out of range: $oob"
+has "$nb" 'lift 5.69' && ok "a well-supported pair keeps its raw lift" || bad "slow romance lift changed by shrinkage"
+# A seed with ~2,484 works makes the smallest head candidate expect ~4.3 shared
+# works: that is the window where expected lands in [1,5) and the page must say
+# "under-powered" instead of printing a confident ratio. With a 12,000-work seed
+# the smallest possible expectation is ~20, so this branch cannot be reached at all.
+up=$(body "$BASE/neighbours?tag=alpha%2Fbeta%2Fomega%20dynamics&mode=repel&n=200&min=20")
+has "$up" 'under-powered' && ok "weak pairs are marked under-powered (G2)" || bad "no under-powered marking"
+
 # W1: a zero only means opposition within one kind of tag. Two fandoms that never
 # meet are different shelves, not opposed taste — that was the lie on this page.
 has "$rep" 'same kind (freeforms)' && ok "repel groups rows by tag kind" || bad "repel: no same-kind grouping"

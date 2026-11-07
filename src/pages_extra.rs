@@ -259,11 +259,22 @@ async fn neighbours_page(
                 .cloned()
                 .unwrap_or_else(|| "unknown".to_string());
             let matches = ty == seed_type;
-            let note = if *co > 0 {
-                format!("lift {lift:.2}× · {co} together · {expected:.1} expected")
+            // Lift stays the headline because it is the number a reader can hold
+            // in their head; NPMI, G² and the shrunken lift keep it honest.
+            let st = crate::assoc_stats::stats(*co, a, index.df(*other) as f64, n_works);
+            let mut note = if *co > 0 {
+                format!("lift {:.2}× · {co} together · {expected:.1} expected", st.lift)
             } else {
                 format!("never together · {expected:.1} expected by chance")
             };
+            if st.underpowered {
+                note.push_str(&format!(" · under-powered (G² {:.1})", st.g2));
+            } else {
+                note.push_str(&format!(" · NPMI {:.2}", st.npmi));
+            }
+            if *co > 0 && (*co as f64) < 20.0 {
+                note.push_str(&format!(" · shrunken {:.2}×", st.shrunk));
+            }
             let row = json!({
                 "label": display_tag_name(tag_name),
                 "href": format!("/tags/{other}"),

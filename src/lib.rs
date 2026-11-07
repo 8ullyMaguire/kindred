@@ -1,5 +1,6 @@
 pub mod api;
 pub mod assoc;
+pub mod assoc_stats;
 pub mod assets;
 pub mod catalog;
 pub mod config;

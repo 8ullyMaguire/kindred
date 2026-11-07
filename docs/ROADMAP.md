@@ -154,8 +154,8 @@ work queue.
 |---|---|---|
 | A1 | lift = observed ÷ expected, not raw counts | **done** — `/neighbours` shows lift, co-count and expected |
 | A2 | the page states its basis | **done** — "counted over all 116,433 works" |
-| A3 | NPMI + Dirichlet shrinkage for rare pairs | not started |
-| A4 | G² alongside PMI when expected < 5 | not started |
+| A3 | NPMI + Dirichlet shrinkage for rare pairs | **done** — `assoc_stats.rs`: NPMI (bounded, −1 at zero co-occurrence), shrunken lift `co/(co+5)` toward 1.0, six unit tests including independence → lift 1.0 / NPMI ≈ 0 / G² ≈ 0. Live: slow burn × slow romance keeps `lift 5.69×` with `NPMI 0.33`; a 1-together pair reads `lift 0.02× · shrunken 0.84×` |
+| A4 | G² alongside PMI when expected < 5 | **done** — `underpowered` when expected < 5, and the row prints `G²` instead of a ratio. Measured reachability: with a 12,000-work seed the smallest possible expectation is ~20, so the branch only exists for mid-size seeds (≤ ~2,900 works) or `min=20`; the gate exercises `alpha/beta/omega dynamics` (2,484 works) at `n=200&min=20` to reach it |
 | A5 | opposition within a tag type (warning vs warning, fandom vs fandom) | **done** — `work_tags.tag_type` exists (freeforms 3.94M rows / 643,195 tags, characters 8,431, fandoms 2,716, relationships 6,411, warnings/categories/ratings 6/6/5). Repel now splits into "same kind" and "different kind — a different shelf" blocks, every row carries its kind, and the rule is a pure function (`verdict_of`) with six unit tests: a zero between two fandoms is a crossover nobody wrote, a zero between two generic freeforms with ≥5 expected is avoidance. Measured on the page: slow burn's top avoiders are `huge cock` (50.2 expected, 0 together), `triple penetration` (25.8) — real avoidance — while every fandom row moved to the other block. |
 | A6 | `/neighbours?mode=repel` | **done** |
 | A7 | opposing fandoms (tag proxy now, reader overlap later) | not started |
