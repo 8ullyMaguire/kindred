@@ -1,82 +1,100 @@
 # Handoff — kindred Rust/Axum port
 
-2026-11-07. Read `docs/ROADMAP.md` for the P1 parity table.
+2026-11-07 (evening). `docs/ROADMAP.md` holds the P1 parity table, the cutover
+record, and the archive criterion.
 
-## What shipped and is verified on thinkcentre
+## State: cut over, Go tree NOT archived
 
-- `~/code-local/rust/kindred` (this repo, 3 commits) — Rust/Axum binary + Svelte 5 app.
-- Deployed BESIDE production: app `127.0.0.1:8030`, nginx `8031`, systemd unit
-  `kindred-rs.service` (enabled). Production Go on `8019` / tunnel `8009` was not
-  touched; the gate asserts it is still healthy.
-- Gate green twice in a row: `scripts/gate.sh` — **32 checks**: health/index,
-  version + CSP + nosniff headers, 9 API routes incl. 400/404 cases, recommend
-  shape (evidence on every item, seed excluded, `degraded` names embedding/als),
-  five pages, AO3 markup (`li.work.blurb`, `ul.tags.commas`, `dl.stats`,
-  `noopener`), 404 page, production 8019 still up.
-- Tests: **25** (`cargo test`) + **50** browser/Rust parity pools
-  (`web/scripts/parity.mjs`).
+`https://kindred.polarisocial.xyz` is served by the Rust port. The Cloudflare
+route still points at nginx **8009**; that vhost now splits:
 
-## Measured (thinkcentre, this mirror)
+- everything → `127.0.0.1:8030` (the port)
+- the routes that **write** reader state → `127.0.0.1:8019` (the Go process)
 
-| what | value |
+See `deploy/nginx-kindling-public-8009.conf`. The go tree stays at
+`~/code-local/go/kindred` because `kindred.service` executes from it and it is
+still the only writer to `arena_ratings` / `arena_comparisons`.
+
+## Evidence taken today
+
+| Check | Result |
 |---|---|
-| binary | 4.9 MB (release, LTO, stripped) |
-| index cache | 49 MB JSON, keyed on corpus size + work count + max id |
-| first build (cold, 1.9 GB mirror) | 235 s, peak 280 MB |
-| restart from cache | 1.56 s, 147 MB |
-| RSS while serving | 156–216 MB |
-| recommend, warm | 0.28–0.60 s |
-| recommend, cold (page cache evicted) | 40–60 s |
-| mirror | 116,433 works, 650,003 tags, 180,697 interactions |
+| `cargo test --offline` | 26 passed (0 failed) |
+| `web/scripts/parity.mjs` | 50 pools, spec v1 |
+| `gate.sh http://127.0.0.1:8031` | 55 passed, 0 failed, 1 skipped |
+| `gate.sh http://127.0.0.1:8009` | 54 passed, 0 failed, 1 skipped |
+| `gate.sh https://kindred.polarisocial.xyz` | 55 passed, 0 failed, 1 skipped |
+| `browser_check.sh` on 8031 and 8009 | `blurbs=20 aria-live=1 tune-panel=1 ssr-marker=0` |
 
-The host has 15 GB RAM with ~7 GB of swap in use, so the mirror does not stay
-resident. Warm is sub-second; the first request after eviction pays random I/O
-(see `tags_for_works` in the phase log). Fixes, in order of value: precompute the
-tag graph/embedder (P2), or give the box enough RAM to hold 2 GB of page cache.
+The one skip in every run is "memory not measured here" — measured on 2026-11-07
+in the morning, recorded in ROADMAP's measured table, not re-run.
 
-## Not verified
+## What the P1 work added (17 routes + 3 JSON)
 
-- **Client hydration in a real browser.** The bundle builds clean, both assets
-  serve 200 with immutable caching, and the `data-boot` payload parses (20
-  items). The browser tool's daemon timed out on every navigation from this
-  host, so no screenshot or console-error check exists yet. Add it as the first
-  check of the P1 work: load `/recommend?…`, assert `li.work.blurb` count > 0
-  AFTER hydration and zero console errors.
+`src/pages_extra.rs` (the whole P1 surface, same `render()`/`boot` shape as
+`pages.rs`) plus:
 
-## What is NOT done (and therefore the cutover is not done)
+- `src/state_db.rs` — read-only `StateDb` over `/var/lib/kindred/kindred.db`
+  (arena ratings/history, eval runs/slices, tag families, embed runs, build log).
+- `src/catalog.rs` — `harvest-catalog.json` for AO3's media → fandoms taxonomy.
+- `src/corpus.rs` — `works_by_author` through `work_authors` (a point lookup;
+  the Go `LIKE '%name%'` scan took 120 s cold), `count_works_by_author`,
+  `similar_authors`, `tag_support`, `tag_ids_by_names` (bulk, one IN query).
+- `web/src/routes/ListPage.svelte` — the generic renderer for boot-shaped pages.
+- `server-rendered block lists` — `blocks_ssr()` so a blocks-only page is not
+  blank without JS (the /media links only existed after hydration before this).
+- 12 refusals with a stated reason (410), not bare 404s.
 
-1. **P1 routes** the Go app serves and this port does not: `/neighbours`,
-   `/underrated`, `/surprise`, `/path/{id}`, `/author/{name}`,
-   `/authors/similar`, feeds, `/arena`, `/leaderboard`, `/algo`, `/eval`,
-   `/mirror`, `/crawl`, `/media/{media}/fandoms`, `/api/v1/taste`.
-2. **Tunnel cutover** 8009→8019 becomes 8031→8030.
-3. **Archive** of `~/code-local/go/kindred` — gated in ROADMAP.md on a complete
-   parity table, a green public gate and one clean week.
-4. Runtime user: the unit runs as `alvaro` because `kindre` cannot traverse
-   `/mnt/disk-important` (750, owned by alvaro). A shared group or an ACL on the
-   mirror is needed before handing the service to `kindre`.
+## Measured cost of the new pages (warm, on thinkcentre)
 
-## Standing prompt for /goal
+| page | time |
+|---|---|
+| /author | 0.01 s |
+| /leaderboard | 0.4 s |
+| /eval, /themes, /media, /mirror | <0.03 s |
+| /neighbours | 2.1 s (PMI needs both tags' counts) |
+| /underrated | 0.4 s (50 cards, 494 KB HTML) |
+| /path (5 steps) | 6.6 s — one recommend per step, by design |
+| /feed/seed | 0.34 s |
+
+Cold (page cache evicted) each of the recommend-backed ones multiplies by
+~20–50×: that is the P2 tag-graph item, not a page bug.
+
+## Found during cutover, not caused by it
+
+Go's `/arena` has answered **500** since at least 2026-11-05:
+`arena candidates: unable to open database file (14)` — `kindre` cannot open the
+mirror. The read half is now served here (`/leaderboard`, `/rank/{id}`,
+`/api/v1/arena/leaderboard`, `/api/v1/arena/rank/{id}`).
+
+## Next steps, in value order
+
+1. **Vote-store migration** — port `/arena`'s judge path with a parity test on
+   the TrueSkill numbers, then delete the 8009 carve-out. That unblocks the
+   archive.
+2. **Tag graph / embedder (P2)** — removes the 40–60 s cold recommend.
+3. **`kindre` as the runtime user** — the unit runs as `alvaro` because `kindre`
+   cannot traverse `/mnt/disk-important` (750, alvaro). Needs a group or ACL.
+4. One week of no-5xx before the archive criterion is met.
+
+## Standing prompt for /goal (unchanged in shape)
 
 ```
-Finish the kindred Rust port's P1 parity in ~/code-local/rust/kindred, then cut
-thinkcentre over and archive the Go tree.
+Finish the kindred Rust port's remaining parity in ~/code-local/rust/kindred.
 
-Work only from docs/ROADMAP.md's P1 table: implement each missing page
-(/neighbours, /underrated, /surprise, /path/{id}, /author/{name},
-/authors/similar, /feed/tags/{id}.xml, /feed/seed, /arena, /leaderboard,
-/my-ranking, /rank/{id}, /algo, /eval, /mirror, /media/{media}/fandoms,
-/api/v1/taste) in the same shape as the existing routes, or record a refusal with
-the reason in the table. Every route gets a gate check in scripts/gate.sh before
-it is called done; a route with no check is not done.
+Work only from docs/ROADMAP.md's P1 table. Each refused route is refused for one
+reason: it writes reader state, and the port is read-only. The migration is the
+deliverable: port /arena's judge path (pair selection, TrueSkill update, session)
+over /var/lib/kindred/kindred.db so a second implementation cannot corrupt
+ratings, with a parity test that replays recorded arena_comparisons and asserts
+the resulting mu/phi match the Go numbers within 1e-6. Then /algo, /my-ranking
+and /api/v1/taste. Every route gets a gate check in scripts/gate.sh before it is
+called done; a route with no check is not done.
 
-Constraints: no new runtime dependency; src/corpus.rs stays the only SQLite
-owner; degraded signals stay named, never zeroed; AO3 markup grammar unchanged;
-cargo test + web/scripts/parity.mjs must stay green.
-
-When the table has no unexplained blanks and the gate is green against
-8031: stop kindred.service, point the tunnel's 8009 route at 8031, run the gate
-against the public hostname, then move ~/code-local/go/kindred to
-~/code-local/archive/kindred-go-2026-11-07/ and record it in ROADMAP.md.
-Do not archive before the public gate passes.
+When the P1 table has no refused rows left and the gate is green against the
+public hostname: delete the 8019 carve-out from
+deploy/nginx-kindling-public-8009.conf, stop and disable kindred.service, move
+~/code-local/go/kindred to ~/code-local/archive/kindred-go-2026-11-07/, and
+record it in ROADMAP.md. Do not archive before the carve-out is empty — a 502 on
+/arena is worse than a second repo on disk.
 ```

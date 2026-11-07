@@ -1,5 +1,6 @@
 pub mod api;
 pub mod assets;
+pub mod catalog;
 pub mod config;
 pub mod corpus;
 pub mod engine;
@@ -8,9 +9,11 @@ pub mod index;
 pub mod mmr;
 pub mod model;
 pub mod pages;
+pub mod pages_extra;
 pub mod rerank;
 pub mod signals;
 pub mod state;
+pub mod state_db;
 pub mod tune;
 
 pub use config::Config;

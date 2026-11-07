@@ -348,6 +348,140 @@ impl Corpus {
             )
         })
     }
+
+    /// Works by one byline, kudos-ordered, through `work_authors`.
+    ///
+    /// The Go page matches `works.authors LIKE '%name%'`, which scans the whole
+    /// table — 1.5 GB of summaries — and took 120 s cold here. `work_authors`
+    /// has an index on `authors` and one row per (work, author), so this is a
+    /// point lookup: the same answer for an exact byline, without the scan.
+    pub fn works_by_author(&self, name: &str, limit: u32) -> AppResult<Vec<WorkFull>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT w.id, w.title, w.authors, w.summary, w.rating, w.word_count, w.hits,
+                        w.kudos, w.bookmarks, w.chapters, w.language, w.complete, w.update_date, w.url
+                 FROM work_authors a JOIN works w ON w.id = a.work_id
+                 WHERE a.authors = ?1 COLLATE NOCASE
+                 ORDER BY w.kudos DESC, w.id ASC
+                 LIMIT ?2",
+            )?;
+            let it = stmt.query_map([name.trim(), limit.to_string().as_str()], row_to_work_full)?;
+            it.collect::<rusqlite::Result<Vec<_>>>()
+        })
+    }
+
+    pub fn count_works_by_author(&self, name: &str) -> AppResult<u32> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM work_authors a WHERE a.authors = ?1 COLLATE NOCASE",
+                [name.trim()],
+                |r| r.get::<_, i64>(0).map(|v| v as u32),
+            )
+        })
+    }
+
+    /// Authors who share works with `name`, counted by shared works.
+    ///
+    /// It is co-authorship, not co-bookmarking: the mirror has `work_authors`
+    /// with an index on `authors`, so this is one indexed lookup, while a
+    /// bookmarker-based similarity would need the interaction table twice.
+    pub fn similar_authors(&self, name: &str, limit: u32) -> AppResult<Vec<(String, i64)>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT a2.authors, COUNT(DISTINCT a2.work_id) AS shared
+                 FROM work_authors a1
+                 JOIN work_authors a2 ON a2.work_id = a1.work_id
+                 WHERE a1.authors = ?1 AND a2.authors <> ?1
+                 GROUP BY a2.authors
+                 ORDER BY shared DESC, a2.authors
+                 LIMIT ?2",
+            )?;
+            let it = stmt.query_map([name, limit.to_string().as_str()], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?;
+            it.collect::<rusqlite::Result<Vec<_>>>()
+        })
+    }
+
+    /// Co-occurrence rows for one tag: (other tag, works sharing both).
+    /// Uses `idx_cooccurrence_a`, so it never scans the edge table.
+    pub fn cooccurrence(&self, tag: u32, limit: u32) -> AppResult<Vec<(u32, u32)>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT tag_b_id, cooccur_count FROM cooccurrence_edges
+                 WHERE tag_a_id = ?1 ORDER BY cooccur_count DESC LIMIT ?2",
+            )?;
+            let it = stmt.query_map([tag as i64, limit as i64], |r| {
+                Ok((r.get::<_, i64>(0)? as u32, r.get::<_, i64>(1)? as u32))
+            })?;
+            it.collect::<rusqlite::Result<Vec<_>>>()
+        })
+    }
+
+    /// Bulk name -> id resolution. `tags.name` is unique, so this is one
+    /// indexed lookup per name instead of one connection round-trip per name.
+    pub fn tag_ids_by_names(&self, names: &[String]) -> AppResult<HashMap<String, u32>> {
+        let mut out: HashMap<String, u32> = HashMap::new();
+        for chunk in names.chunks(400) {
+            let sql = format!(
+                "SELECT id, name FROM tags WHERE name IN ({})",
+                placeholders(chunk.len())
+            );
+            let rows = self.with(|c| {
+                let mut stmt = c.prepare(&sql)?;
+                let params: Vec<rusqlite::types::Value> = chunk
+                    .iter()
+                    .map(|n| rusqlite::types::Value::Text(n.clone()))
+                    .collect();
+                let it = stmt.query_map(rusqlite::params_from_iter(params), |r| {
+                    Ok((r.get::<_, String>(1)?, r.get::<_, i64>(0)? as u32))
+                })?;
+                it.collect::<rusqlite::Result<Vec<_>>>()
+            })?;
+            for (name, id) in rows {
+                out.insert(name.to_ascii_lowercase(), id);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn works_by_ids(&self, ids: &[WorkId]) -> AppResult<Vec<WorkFull>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut out: Vec<WorkFull> = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(400) {
+            let sql = format!(
+                "SELECT id, title, authors, summary, rating, word_count, hits, kudos, bookmarks,
+                        chapters, language, complete, update_date, url
+                 FROM works WHERE id IN ({}) ORDER BY kudos DESC, id",
+                placeholders(chunk.len())
+            );
+            let rows = self.with(|c| {
+                let mut stmt = c.prepare(&sql)?;
+                let params: Vec<rusqlite::types::Value> =
+                    chunk.iter().map(|i| rusqlite::types::Value::Integer(*i)).collect();
+                let it = stmt.query_map(rusqlite::params_from_iter(params), row_to_work_full)?;
+                it.collect::<rusqlite::Result<Vec<_>>>()
+            })?;
+            out.extend(rows);
+        }
+        Ok(out)
+    }
+}
+
+fn escape_like(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '%' | '_' | '\\' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 fn placeholders(n: usize) -> String {

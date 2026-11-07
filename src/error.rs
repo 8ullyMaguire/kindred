@@ -19,6 +19,8 @@ pub enum AppError {
     RateLimited(u64),
     #[error("the index is still loading")]
     Warming,
+    #[error("{0}")]
+    Unavailable(String),
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
     #[error("internal error: {0}")]
@@ -34,6 +36,7 @@ impl AppError {
             AppError::BadRequest(_) => "BAD_REQUEST",
             AppError::RateLimited(_) => "RATE_LIMITED",
             AppError::Warming => "WARMING",
+            AppError::Unavailable(_) => "UNAVAILABLE",
             AppError::Db(_) => "DB_ERROR",
             AppError::Internal(_) => "INTERNAL",
         }
@@ -44,7 +47,7 @@ impl AppError {
             AppError::WorkNotFound(_) | AppError::TagNotFound(_) => StatusCode::NOT_FOUND,
             AppError::InvalidSeed(_) | AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
             AppError::RateLimited(_) => StatusCode::TOO_MANY_REQUESTS,
-            AppError::Warming => StatusCode::SERVICE_UNAVAILABLE,
+            AppError::Warming | AppError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             AppError::Db(_) | AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

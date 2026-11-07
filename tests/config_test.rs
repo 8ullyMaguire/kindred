@@ -19,6 +19,8 @@ fn base() -> Config {
         preflight: true,
         pool_connections: 4,
         cache_file: PathBuf::from("/tmp/kindred-test-cache.json"),
+        state_db: None,
+        catalog: None,
     }
 }
 

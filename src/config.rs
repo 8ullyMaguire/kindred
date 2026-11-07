@@ -19,6 +19,11 @@ pub struct Config {
     /// Where the serialized index cache lives. A full rebuild scans 1.9 GB of
     /// mirror; the cache makes a restart seconds instead of minutes.
     pub cache_file: PathBuf,
+    /// The Go build's state database. Read-only; `None` disables the pages that
+    /// need it rather than failing the server.
+    pub state_db: Option<PathBuf>,
+    /// AO3's media taxonomy (harvest-catalogue.json). `None` disables /media.
+    pub catalog: Option<PathBuf>,
 }
 
 impl Config {
@@ -46,6 +51,14 @@ impl Config {
                 let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
                 PathBuf::from(home).join(".cache/kindred-rs/index-v1.json")
             }),
+            state_db: env_path("KINDRED_STATE_DB").or_else(|| {
+                let p = PathBuf::from("/var/lib/kindred/kindred.db");
+                if p.is_file() { Some(p) } else { None }
+            }),
+            catalog: env_path("KINDRED_CATALOG").or_else(|| {
+                let p = PathBuf::from("/home/alvaro/kindling-data/harvest-catalog.json");
+                if p.is_file() { Some(p) } else { None }
+            }),
         };
 
         let mut i = 0;
@@ -68,10 +81,13 @@ impl Config {
                 "--web-dir" => cfg.web_dir = PathBuf::from(take(&mut i)?),
                 "--mode" => cfg.mode = take(&mut i)?,
                 "--cache" => cfg.cache_file = PathBuf::from(take(&mut i)?),
+                "--state-db" => cfg.state_db = Some(PathBuf::from(take(&mut i)?)),
+                "--catalog" => cfg.catalog = Some(PathBuf::from(take(&mut i)?)),
                 "-h" | "--help" => {
                     println!(
                         "kindred-rs serve [--corpus PATH] [--listen ADDR] [--web-dir DIR]\n\
-                         \x20             [--mode full|lite] [--preflight] [--version]"
+                         \x20             [--mode full|lite] [--state-db PATH]\n\
+                         \x20             [--catalog PATH] [--preflight] [--version]"
                     );
                     std::process::exit(0);
                 }
@@ -181,4 +197,8 @@ fn random_secret() -> String {
         .unwrap_or(0);
     let pid = std::process::id();
     format!("{:032x}", nanos ^ ((pid as u128) << 64) ^ 0x9e3779b97f4a7c15u128)
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var(name).ok().filter(|v| !v.is_empty()).map(PathBuf::from)
 }

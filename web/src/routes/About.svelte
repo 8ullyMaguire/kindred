@@ -23,6 +23,18 @@
     <li>It publishes no user-level data.</li>
   </ul>
 
+  <h3>What is not ported</h3>
+  <p>
+    The pages that <em>write</em> reader state — the arena judge, the algorithm
+    comparison, your own ranking, taste profiles, skip and block lists,
+    profiles, and the crawl queue — are served by the previous implementation,
+    not this one. This port reads the mirror and the vote store, and never
+    writes either: one writer is what keeps the two from disagreeing about the
+    same rating. The read half of those features is here:
+    <a href="/leaderboard">the leaderboard</a> and
+    <a href="/rank/30788489">per-work ratings</a> both read the arena's table.
+  </p>
+
   <h3>How ranking works</h3>
   <p>
     A candidate pool comes from the seed's rarest tags, its tag neighbourhood, and

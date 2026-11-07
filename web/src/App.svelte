@@ -9,6 +9,7 @@
   import Fandoms from './routes/Fandoms.svelte';
   import About from './routes/About.svelte';
   import NotFound from './routes/NotFound.svelte';
+  import ListPage from './routes/ListPage.svelte';
 
   const initialBoot = readBoot();
   const initialPath = window.location.pathname;
@@ -29,6 +30,18 @@
     if (path === '/fandoms') return { name: 'fandoms', params: {} };
     if (path === '/about') return { name: 'about', params: {} };
     if (path === '/recommend') return { name: 'results', params: {} };
+    // Server-rendered list pages (P1). They carry their whole payload in
+    // data-boot and are never fetched client-side, so the router only has to
+    // recognise them enough to render the SSR payload instead of a 404.
+    const listPrefixes = [
+      '/neighbours', '/underrated', '/surprise', '/path', '/author', '/media',
+      '/themes', '/leaderboard', '/rank', '/eval', '/mirror', '/arena', '/algo',
+      '/my-ranking', '/skipped', '/choose', '/related', '/new', '/block',
+      '/profiles', '/profile', '/crawl',
+    ];
+    if (listPrefixes.some((p) => path === p || path.startsWith(p + '/'))) {
+      return { name: 'list', params: { path } };
+    }
     const w = params(path, '/works/:id');
     if (w) return { name: 'work', params: w };
     const t = params(path, '/tags/:id');
@@ -60,6 +73,8 @@
     <Tag id={route.params.id} {boot} />
   {:else if route.name === 'results'}
     <Results seed={searchParams.get('seed') || ''} tune={searchParams.get('tune') || ''} {boot} />
+  {:else if route.name === 'list'}
+    <ListPage {boot} />
   {:else if route.name === 'fandoms'}
     <Fandoms {boot} />
   {:else if route.name === 'about'}

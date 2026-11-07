@@ -29,9 +29,10 @@ pub fn router(_state: SharedState) -> Router<SharedState> {
         .route("/assets/{*path}", get(assets::asset))
         .route("/favicon.svg", get(assets::root_asset))
         .route("/robots.txt", get(robots))
+        .merge(crate::pages_extra::router())
 }
 
-async fn blocking<T, F>(state: SharedState, f: F) -> AppResult<T>
+pub(crate) async fn blocking<T, F>(state: SharedState, f: F) -> AppResult<T>
 where
     T: Send + 'static,
     F: FnOnce(&AppState) -> AppResult<T> + Send + 'static,
@@ -41,7 +42,7 @@ where
         .map_err(|e| AppError::Internal(format!("worker join: {e}")))?
 }
 
-fn engine(state: &AppState) -> AppResult<Engine> {
+pub(crate) fn engine(state: &AppState) -> AppResult<Engine> {
     let index = state.index().ok_or(AppError::Warming)?;
     Ok(Engine::new(state.corpus.clone(), index))
 }
@@ -322,7 +323,7 @@ async fn not_found_inner(state: &Arc<AppState>) -> Response {
     resp
 }
 
-fn error_page(state: &Arc<AppState>, err: AppError) -> Response {
+pub(crate) fn error_page(state: &Arc<AppState>, err: AppError) -> Response {
     let status = err.status();
     let mut resp = render(
         state,
@@ -340,7 +341,7 @@ fn error_page(state: &Arc<AppState>, err: AppError) -> Response {
 
 // ------------------------------------------------------------------ shell
 
-fn render(state: &Arc<AppState>, title: &str, boot: &Value, ssr: &str) -> Response {
+pub(crate) fn render(state: &Arc<AppState>, title: &str, boot: &Value, ssr: &str) -> Response {
     let index_path = state.cfg.web_dir.join("index.html");
     let shell = match std::fs::read_to_string(&index_path) {
         Ok(s) => s,
@@ -388,7 +389,7 @@ fn render(state: &Arc<AppState>, title: &str, boot: &Value, ssr: &str) -> Respon
     resp
 }
 
-fn cards_to_ssr(cards: &[Value], heading: &str) -> String {
+pub(crate) fn cards_to_ssr(cards: &[Value], heading: &str) -> String {
     let mut out = String::new();
     if !heading.is_empty() {
         out.push_str(&format!("<h2>{}</h2>", esc(heading)));
@@ -479,7 +480,7 @@ fn blurb(card: &WorkCard) -> String {
     )
 }
 
-fn esc(raw: &str) -> String {
+pub(crate) fn esc(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 8);
     for c in raw.chars() {
         match c {

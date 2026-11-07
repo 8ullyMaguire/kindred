@@ -42,25 +42,45 @@ ingest, arena.
 
 ## P1 — parity with the Go web surface
 
-| Item | Status | Notes |
+Status values: **built** (route + gate check), **read-only** (serves the Go
+build's state without writing it), **refused** (410 with an explanation, and why
+below), **n/a**.
+
+| Route | Status | Notes |
 |---|---|---|
-| `/neighbours` (tag similarity page) | open | API `related` exists on the tag page; page needs its own route |
-| `/underrated`, `/surprise`, `/path/{id}` | open | corpus-query modes to port |
-| Author pages (`/author/{name}`, `/authors/similar`) | open | needs `work_authors`; the 24-rarest-tags bug (#author) must be fixed in the same port |
-| Feeds: `/feed/tags/{id}.xml`, `/feed/seed/...` | open | RSS is cheap; keep the 301 from `/feed/tag/` |
-| `/arena`, `/leaderboard`, `/my-ranking`, `/rank/{id}` | open | needs the state DB (votes); blocked on deciding whether votes move with the port |
-| `/algo` A/B and interleaving | open | duplicates the arena's vote store |
-| `/eval`, `/mirror` operator pages | open | read `eval_runs`/`embed_runs` from the state DB |
-| `/media/{media}/fandoms` | blocked by DATA | needs the harvest catalogue (`harvest-catalog.json`); load at startup, 10 MB |
-| `/crawl` queue page + autocrawl | blocked by SCOPE | the port is read-only; the crawler stays a separate process |
-| Calibration block on results (#42 idea, Go #42) | open | `eval_positions` in the state DB |
-| Taste import/export (`/api/v1/taste`) | blocked by DATA | 11 marked works from 8 owners — a vector over that is noise |
-| ETag / 304 on recommend (#10) | open | hash (mirror, seed, tune, n) |
-| Mirror age endpoint (#16) | built | `/api/v1/mirror/status` exposes `max_updated` |
-| Prometheus `/metrics` (#172) | open | counters already in the trace middleware |
-| Redis limiter backend (#33) | blocked by SCOPE | one process, one host |
-| Route-parity table (every Go page → Rust page or a recorded refusal) | open | the P1 exit criterion |
-| Cut the tunnel from 8009→8019 to 8031→8030; archive the Go tree | open | only after the table is complete and the gate is green |
+| `/neighbours` | built | co-occurrence + PMI; the tag's own count gives PMI a denominator |
+| `/underrated` | built | kudos per 1k hits, min-hits floor; the rule is printed on the page |
+| `/surprise` | built | random well-tagged work; `?go=1` redirects to /recommend |
+| `/path/{id}` | built | follows the top recommendation, skipping visited works |
+| `/author` | built | `work_authors` point lookup (the Go LIKE scan took 120 s cold) |
+| `/authors/similar` | built | co-authorship, one indexed join; JSON + page block |
+| `/feed/tags/{id}.xml` | built | RSS 2.0 of the tag's works |
+| `/feed/seed` | built | RSS of a seed's recommendations |
+| `/media`, `/media/{media}/fandoms` | built | harvest catalogue, one bulk name→id lookup |
+| `/themes`, `/themes/{id}` | read-only | tag families from the state DB |
+| `/leaderboard` | read-only | ordered by `mu − phi`, not `mu` |
+| `/rank/{id}` | read-only | rating + history |
+| `/eval` | read-only | runs, metrics, mode; the numbers are the Go build's |
+| `/mirror` | read-only | mirror facts + embed runs + build log |
+| `/api/v1/arena/leaderboard`, `/api/v1/arena/rank/{id}` | read-only | JSON mirrors of the two pages |
+| `/arena`, `/arena/judge` | refused | needs a WRITE path into `arena_ratings` (TrueSkill) and a reader cookie; the port is read-only so the two implementations cannot fight over the same ratings |
+| `/algo`, `/algo/judge`, `/algo/explain` | refused | same: `algo_choices`/`algo_impressions` writes |
+| `/my-ranking` | refused | per-reader ranking needs the arena session write path |
+| `/api/v1/taste` | refused | taste profiles are per-reader writes (`profile_tags`) |
+| `/skipped`, `/choose`, `/related`, `/new`, `/block`, `/profiles`, `/profile` | refused | all write reader state |
+| `/crawl` | refused | the crawler is a separate process by design; the port never fetches the network |
+| Route-parity table (every Go path → Rust or a stated refusal) | done | this table, plus `scripts/gate.sh` asserting each |
+| Cut over: public 8009 now serves the port | done 2026-11-07 | nginx split; see "Cutover" below |
+| Archive the Go tree | **deferred** | criteria 3 and 4 below are not met; the split needs 8019 alive |
+
+### Why the refusals are refusals, not omissions
+
+Every refused page writes reader state. The port reads the mirror and the state
+DB read-only, which is what lets it run beside the Go service without locks.
+Porting the write half means deciding who owns `arena_ratings` — and a second
+writer is how two implementations silently diverge. The honest options are (a)
+one writer, one reader (this port), or (b) a migration that moves the vote store
+and retires the Go writer. (b) is a project, not a page.
 
 ## P2 — quality and measurement
 
@@ -114,6 +134,56 @@ item (#8) is P2 rather than optional on this host.
 - **`grep -q` inside a pipeline is a broken gate once the body exceeds 64 KB.**
   grep exits at the first match, the writer gets SIGPIPE, and `pipefail` turns a
   successful match into exit 141. `gate.sh` matches with `case` instead.
+
+## Cutover — 2026-11-07
+
+The Cloudflare route never changed: it points at nginx's **8009**, and 8009 is
+where the decision lives. `deploy/nginx-kindling-public-8009.conf` sends every
+path to the port (8030) except a named list that still belongs to the Go process
+(8019), because those routes *write* reader state:
+
+```
+/arena /algo /my-ranking /skipped /choose /related /new /block
+/profiles /profile /crawl
+/api/v1/arena/(compare|batch) /api/v1/algo/(judge|choice)
+/api/v1/taste /api/v1/seen /api/v1/block /api/v1/feedback /api/v1/profiles...
+```
+
+Evidence, in the order it was taken:
+
+| Check | Result |
+|---|---|
+| `gate.sh http://127.0.0.1:8031` (port directly) | 55 passed, 0 failed, 1 skipped |
+| `gate.sh http://127.0.0.1:8009` (public nginx port) | 54 passed, 0 failed, 1 skipped |
+| `gate.sh https://kindred.polarisocial.xyz` (through Cloudflare) | 55 passed, 0 failed, 1 skipped |
+| asset served publicly | `/assets/index-KTdQKi9z.js`, the build that includes the P1 pages |
+| carve-out | `/algo`, `/profiles`, `/api/v1/taste` answer from the Go process |
+| read-only arena | `/leaderboard`, `/rank/{id}`, `/api/v1/arena/leaderboard` answer from the port |
+
+The old 8009 vhost is kept as `/etc/nginx/sites-available/kindling.bak-20261107`.
+
+**Pre-existing failure found during cutover:** Go's `/arena` has answered 500
+since at least 2026-11-05 — `arena candidates: unable to open database file (14)`,
+because `kindre` cannot open the mirror. Nothing in this port caused it; the
+read half is now served here (`/leaderboard`, `/rank/{id}`), and the judging page
+stays broken on the Go side until the vote store moves.
+
+## Why the Go tree is not archived yet
+
+The criterion below asks for four things. Two are met (parity table, public
+gate). Two are not:
+
+3. **A week of production traffic with no 5xx** — the cutover is hours old.
+4. **A migration decision for the arena/eval data** — the split IS that decision
+   deferred: 8019 still owns the write path, so `~/code-local/go/kindred` cannot
+   move while it is being executed from.
+
+Archiving it now would 502 those routes (systemd's unit points at the tree) and
+delete the only writer for `arena_ratings`/`arena_comparisons`. Moving the
+directory is one command; un-breaking the arena is not. The next step is the
+vote-store migration — port `/arena`'s write path with a parity test on the
+TrueSkill numbers, then the carve-out shrinks to nothing and the archive
+criterion is satisfied.
 
 ## Archive criterion (for the Go implementation)
 

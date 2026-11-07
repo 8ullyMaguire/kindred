@@ -44,9 +44,23 @@ export function startRouter() {
     if (!href || href.startsWith('#') || href.startsWith('mailto:')) return;
     const url = new URL(href, window.location.origin);
     if (url.origin !== window.location.origin) return;
+    if (serverOnly(url.pathname)) return;
     event.preventDefault();
     navigate(url.pathname + url.search);
   });
+}
+
+// Pages the server renders in full. Intercepting these would leave the client
+// with no payload, so a click on one is a real navigation.
+const SERVER_ONLY = [
+  '/neighbours', '/underrated', '/surprise', '/path', '/author', '/media',
+  '/themes', '/leaderboard', '/rank', '/eval', '/mirror', '/arena', '/algo',
+  '/my-ranking', '/skipped', '/choose', '/related', '/new', '/block',
+  '/profiles', '/profile', '/crawl', '/feed',
+];
+
+function serverOnly(pathname) {
+  return SERVER_ONLY.some((p) => pathname === p || pathname.startsWith(p + '/'));
 }
 
 export function params(pathname, pattern) {

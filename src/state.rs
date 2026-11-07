@@ -19,6 +19,12 @@ pub struct AppState {
     pub started: Instant,
     pub version: &'static str,
     pub limiter: RateLimiter,
+    /// The Go build's state database, opened READ-ONLY. `None` when the path is
+    /// not configured or not readable: the pages that need it say so instead of
+    /// failing the whole server.
+    pub state_db: Option<Arc<crate::state_db::StateDb>>,
+    /// AO3's media taxonomy from the harvest catalogue. `None` when absent.
+    pub catalog: Option<Arc<crate::catalog::Catalog>>,
 }
 
 impl AppState {

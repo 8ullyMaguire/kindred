@@ -1,0 +1,1064 @@
+use std::collections::HashMap;
+
+use axum::extract::{Path, Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::get;
+use axum::Router;
+use serde_json::{json, Value};
+
+use crate::api::SharedState;
+use crate::engine::{card_from, Engine, RecReq};
+use crate::error::{AppError, AppResult};
+use crate::model::{display_tag_name, WorkCard, WorkFull};
+use crate::pages::{blocking, cards_to_ssr, engine, error_page, esc, render};
+use crate::AppState;
+
+/// P1 routes. The shape is the same as `pages.rs`: build the boot payload, build
+/// the server-rendered first paint, hand both to `render`.
+pub fn router() -> Router<SharedState> {
+    Router::new()
+        .route("/neighbours", get(neighbours_page))
+        .route("/underrated", get(underrated_page))
+        .route("/surprise", get(surprise_page))
+        .route("/path/{id}", get(path_page))
+        .route("/path", get(path_form))
+        .route("/author", get(author_page))
+        .route("/authors/similar", get(similar_authors_json))
+        .route("/feed/tags/{file}", get(feed_tag))
+        .route("/feed/seed", get(feed_seed))
+        .route("/media", get(media_index))
+        .route("/media/{media}/fandoms", get(media_fandoms))
+        .route("/themes", get(themes_page))
+        .route("/themes/{id}", get(theme_page))
+        .route("/leaderboard", get(leaderboard_page))
+        .route("/rank/{id}", get(rank_page))
+        .route("/eval", get(eval_page))
+        .route("/mirror", get(mirror_page))
+        .route("/api/v1/arena/leaderboard", get(leaderboard_json))
+        .route("/api/v1/arena/rank/{id}", get(rank_json))
+        .route("/api/v1/authors/similar", get(similar_authors_json))
+        .route("/api/v1/taste", get(not_ported_json))
+        .route("/arena", get(not_ported))
+        .route("/algo", get(not_ported))
+        .route("/my-ranking", get(not_ported))
+        .route("/skipped", get(not_ported))
+        .route("/choose", get(not_ported))
+        .route("/related", get(not_ported))
+        .route("/new", get(not_ported))
+        .route("/block", get(not_ported))
+        .route("/profiles", get(not_ported))
+        .route("/profile", get(not_ported))
+        .route("/crawl", get(not_ported))
+}
+
+// ------------------------------------------------------------------ helpers
+
+fn cards_from(corpus: &crate::corpus::Corpus, works: &[WorkFull]) -> AppResult<Vec<WorkCard>> {
+    let ids: Vec<i64> = works.iter().map(|w| w.lite.id).collect();
+    let tags = corpus.tags_for_works(&ids)?;
+    Ok(works
+        .iter()
+        .map(|w| {
+            card_from(
+                &w.lite,
+                tags.get(&w.lite.id).cloned().unwrap_or_default(),
+                w.summary.clone(),
+            )
+        })
+        .collect())
+}
+
+
+/// Server-rendered block list. Without it a blocks-only page has no HTML until
+/// the client hydrates — which is a blank page for a reader with JS off, and a
+/// link-free page for anything that reads HTML instead of running it.
+fn blocks_ssr(blocks: &Value) -> String {
+    let mut out = String::new();
+    let Some(list) = blocks.as_array() else { return out };
+    for block in list {
+        out.push_str("<section class=\"list-block\">");
+        if let Some(h) = block["heading"].as_str() {
+            out.push_str(&format!("<h3 class=\"heading\">{}</h3>", esc(h)));
+        }
+        let rows = block["rows"].as_array().cloned().unwrap_or_default();
+        if rows.is_empty() {
+            out.push_str("<p class=\"muted\" data-empty>Nothing to list here yet.</p>");
+        } else {
+            out.push_str("<dl class=\"stats-list\">");
+            for row in rows {
+                let label = row["label"].as_str().unwrap_or("");
+                out.push_str("<div class=\"stats-list__row\"><dt>");
+                match row["href"].as_str() {
+                    Some(href) if !href.is_empty() => {
+                        out.push_str(&format!("<a href=\"{}\">{}</a>", esc(href), esc(label)))
+                    }
+                    _ => out.push_str(&esc(label)),
+                }
+                out.push_str("</dt>");
+                if let Some(note) = row["note"].as_str() {
+                    if !note.is_empty() {
+                        out.push_str(&format!("<dd>{}</dd>", esc(note)));
+                    }
+                }
+                out.push_str("</div>");
+            }
+            out.push_str("</dl>");
+        }
+        out.push_str("</section>");
+    }
+    out
+}
+
+fn list_boot(route: &str, title: &str, lede: &str) -> Value {
+    json!({
+        "route": "list",
+        "kind": route,
+        "title": title,
+        "lede": lede,
+        "blocks": [],
+        "cards": [],
+        "note": null,
+    })
+}
+
+fn no_state() -> String {
+    "This page reads the recommender's own state (votes, eval runs, tag families), \
+     which is not configured on this server. The mirror pages still work."
+        .to_string()
+}
+
+// ------------------------------------------------------------------ neighbours
+
+async fn neighbours_page(
+    State(state): State<SharedState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let tag = q.get("tag").cloned().unwrap_or_default();
+    let n: u32 = q.get("n").and_then(|v| v.parse().ok()).unwrap_or(50).clamp(1, 200);
+    let tag_for_work = tag.clone();
+    let payload = blocking(state.clone(), move |s| {
+        let index = s.index().ok_or(AppError::Warming)?;
+        let mut boot = list_boot(
+            "neighbours",
+            "Tag neighbours",
+            "Tags that keep company. PMI is how much more often two tags share a work \
+             than chance would predict; the raw count is how many works that is.",
+        );
+        boot["query"] = json!(tag_for_work);
+        if tag_for_work.trim().is_empty() {
+            boot["note"] = json!("Name a tag to see what it keeps company with.");
+            return Ok(boot);
+        }
+        let Some((tag_id, name)) = s.corpus.tag_by_name(&tag_for_work.trim())? else {
+            boot["note"] = json!(format!("No tag named “{}” is in this mirror.", tag_for_work.trim()));
+            return Ok(boot);
+        };
+        let total_a = s.corpus.tag_support(tag_id)?.max(1);
+        let rows = s.corpus.cooccurrence(tag_id, n)?;
+        let mut block_rows: Vec<Value> = Vec::with_capacity(rows.len());
+        for (other, co) in rows {
+            let Some(other_name) = index.tag_name(other) else { continue };
+            let b = s.corpus.tag_support(other)?.max(1);
+            // PMI over works: log( (co * N) / (a * b) ). Positive means the pair
+            // appears together more than independent tagging would produce.
+            let pmi = ((co as f64 * index.total_works as f64)
+                / (total_a as f64 * b as f64))
+                .ln();
+            block_rows.push(json!({
+                "label": display_tag_name(other_name),
+                "href": format!("/tags/{other}"),
+                "note": format!("{co} works together · PMI {pmi:.2} · {b} works carry it"),
+                "value": pmi,
+            }));
+        }
+        boot["title"] = json!(format!("Tags near {name}"));
+        boot["blocks"] = json!([{ "heading": format!("Co-occurring with {name} ({total_a} works)"), "rows": block_rows }]);
+        if block_rows.is_empty() {
+            boot["note"] = json!("No co-occurrence edges were recorded for this tag.");
+        }
+        Ok(boot)
+    })
+    .await;
+
+    match payload {
+        Ok(boot) => {
+            let ssr = blocks_ssr(&boot["blocks"]);
+            render(&state, "Tag neighbours — Kindred", &boot, &ssr)
+        }
+        Err(e) => error_page(&state, e),
+    }
+}
+
+// ------------------------------------------------------------------ underrated
+
+async fn underrated_page(
+    State(state): State<SharedState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let n: usize = q.get("n").and_then(|v| v.parse().ok()).unwrap_or(50).clamp(1, 200);
+    let min_words: u32 = q
+        .get("min_words")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+        .min(10_000_000);
+    let complete_only = q.get("complete").map(|v| v == "1" || v == "on").unwrap_or(false);
+    let min_hits: u32 = q.get("min_hits").and_then(|v| v.parse().ok()).unwrap_or(2000);
+
+    let payload = blocking(state.clone(), move |s| {
+        let index = s.index().ok_or(AppError::Warming)?;
+        // The rule, stated so the page can state it: a work is underrated when
+        // its kudos-per-1000-hits is high, among works that had enough readers
+        // for the ratio to mean anything. Sorting by kudos instead answers
+        // "what is popular", which is a different page.
+        let mut scored: Vec<(f64, i64)> = index
+            .works
+            .iter()
+            .filter(|w| w.hits >= min_hits && w.kudos >= 10 && w.words >= min_words)
+            .filter(|w| !complete_only || w.complete)
+            .map(|w| {
+                let rate = w.kudos as f64 / (w.hits as f64 / 1000.0);
+                (rate, w.id)
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        scored.truncate(n);
+
+        let ids: Vec<i64> = scored.iter().map(|(_, id)| *id).collect();
+        let works = s.corpus.works_by_ids(&ids)?;
+        let mut by_id: HashMap<i64, &WorkFull> = works.iter().map(|w| (w.lite.id, w)).collect();
+        let ordered: Vec<WorkFull> = ids
+            .iter()
+            .filter_map(|id| by_id.remove(id).cloned())
+            .collect();
+        let cards = cards_from(&s.corpus, &ordered)?;
+
+        let mut boot = list_boot(
+            "underrated",
+            "Underrated",
+            &format!(
+                "High kudos per thousand hits, among works with at least {min_hits} hits{}.",
+                if complete_only { ", complete only" } else { "" }
+            ),
+        );
+        boot["cards"] = json!(cards);
+        boot["meta"] = json!({ "min_hits": min_hits, "min_words": min_words, "complete": complete_only });
+        Ok(boot)
+    })
+    .await;
+
+    match payload {
+        Ok(boot) => {
+            let ssr = boot["cards"]
+                .as_array()
+                .map(|c| cards_to_ssr(c, "Underrated on this mirror"))
+                .unwrap_or_default();
+            render(&state, "Underrated — Kindred", &boot, &ssr)
+        }
+        Err(e) => error_page(&state, e),
+    }
+}
+
+// ------------------------------------------------------------------ surprise
+
+async fn surprise_page(
+    State(state): State<SharedState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let go = q.get("go").is_some();
+    let payload = blocking(state.clone(), move |s| {
+        let index = s.index().ok_or(AppError::Warming)?;
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as u64)
+            .unwrap_or(1);
+        let mut chosen: Option<i64> = None;
+        for attempt in 0..40u64 {
+            let pick = (seed.wrapping_mul(attempt + 1) % index.works.len() as u64) as usize;
+            let w = &index.works[pick];
+            if w.kudos < 50 {
+                continue;
+            }
+            let tags = s.corpus.tags_for_work(w.id)?;
+            if tags.len() >= 8 {
+                chosen = Some(w.id);
+                break;
+            }
+        }
+        let Some(id) = chosen else {
+            let mut boot = list_boot("surprise", "Surprise me", "Pick something at random.");
+            boot["note"] = json!("No well-tagged work was found in this pass; try again.");
+            return Ok((boot, None));
+        };
+        let works = s.corpus.works_by_ids(&[id])?;
+        let cards = cards_from(&s.corpus, &works)?;
+        let mut boot = list_boot(
+            "surprise",
+            "Surprise me",
+            "A random, well-tagged work. Use it as a seed, or ask for another.",
+        );
+        boot["cards"] = json!(cards);
+        boot["seed"] = json!(format!("ao3_work:{id}"));
+        Ok((boot, Some(id)))
+    })
+    .await;
+
+    match payload {
+        Ok((boot, Some(id))) if go => Redirect::temporary(&format!("/recommend?seed=ao3_work:{id}"))
+            .into_response(),
+        Ok((boot, _)) => {
+            let ssr = boot["cards"]
+                .as_array()
+                .map(|c| cards_to_ssr(c, "Your surprise"))
+                .unwrap_or_default();
+            render(&state, "Surprise — Kindred", &boot, &ssr)
+        }
+        Err(e) => error_page(&state, e),
+    }
+}
+
+// ------------------------------------------------------------------ path
+
+async fn path_form(State(state): State<SharedState>) -> Response {
+    let boot = list_boot(
+        "path",
+        "Reading path",
+        "Start at one work and follow the strongest recommendation, step by step.",
+    );
+    render(&state, "Reading path — Kindred", &boot, "")
+}
+
+async fn path_page(
+    State(state): State<SharedState>,
+    Path(id): Path<i64>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let steps: usize = q.get("steps").and_then(|v| v.parse().ok()).unwrap_or(8).clamp(1, 12);
+    let payload = blocking(state.clone(), move |s| {
+        let eng = engine(s)?;
+        let mut boot = list_boot(
+            "path",
+            "Reading path",
+            "Each step is the strongest recommendation from the one before it. \
+             A work already on the path is skipped, so the chain cannot loop.",
+        );
+        let Some(seed) = eng.index.work(id) else {
+            boot["note"] = json!("No work with that id is in this mirror.");
+            return Ok(boot);
+        };
+        let mut visited: Vec<i64> = vec![id];
+        let mut rows: Vec<Value> = vec![json!({
+            "label": seed.title,
+            "href": format!("/works/{id}"),
+            "note": format!("Start · by {}", seed.authors),
+            "value": 0,
+        })];
+        let mut current = id;
+        for step in 1..=steps {
+            let rec = match eng.recommend(
+                current,
+                &RecReq { n: 3, pool: 200, tune: s.cfg.tune.clone() },
+            ) {
+                Ok(r) => r,
+                Err(_) => break,
+            };
+            let next = rec.items.iter().find(|i| !visited.contains(&i.card.id));
+            let Some(next) = next else { break };
+            visited.push(next.card.id);
+            rows.push(json!({
+                "label": next.card.title,
+                "href": format!("/works/{}", next.card.id),
+                "note": format!("Step {step} · by {} · score {:.3}", next.card.authors.join(", "), next.score),
+                "value": step,
+            }));
+            current = next.card.id;
+        }
+        boot["blocks"] = json!([{ "heading": "The path", "rows": rows }]);
+        boot["seed"] = json!(id);
+        Ok(boot)
+    })
+    .await;
+
+    match payload {
+        Ok(boot) => {
+            let ssr = blocks_ssr(&boot["blocks"]);
+            render(&state, "Reading path — Kindred", &boot, &ssr)
+        }
+        Err(e) => error_page(&state, e),
+    }
+}
+
+// ------------------------------------------------------------------ author
+
+async fn author_page(
+    State(state): State<SharedState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let name = q.get("q").cloned().unwrap_or_default();
+    let n: u32 = q.get("n").and_then(|v| v.parse().ok()).unwrap_or(20).clamp(1, 500);
+    let payload = blocking(state.clone(), move |s| {
+        let mut boot = list_boot(
+            "author",
+            "Authors",
+            "Works by one byline, and the bylines that share its works.",
+        );
+        boot["query"] = json!(name);
+        if name.trim().is_empty() {
+            boot["note"] = json!("Type a name to see their shelf.");
+            return Ok(boot);
+        }
+        let total = s.corpus.count_works_by_author(name.trim())?;
+        let works = s.corpus.works_by_author(name.trim(), n)?;
+        let cards = cards_from(&s.corpus, &works)?;
+        let similar = s.corpus.similar_authors(name.trim(), 10)?;
+        boot["title"] = json!(format!("Works by {}", name.trim()));
+        boot["cards"] = json!(cards);
+        boot["meta"] = json!({ "total": total, "shown": cards.len() });
+        let rows: Vec<Value> = similar
+            .iter()
+            .map(|(a, shared)| {
+                json!({
+                    "label": a,
+                    "href": format!("/author?q={}", urlencode(a)),
+                    "note": format!("{shared} shared works"),
+                    "value": shared,
+                })
+            })
+            .collect();
+        boot["blocks"] = json!([{ "heading": "Bylines that share works", "rows": rows }]);
+        if total == 0 {
+            boot["note"] = json!("No work in this mirror carries that byline.");
+        }
+        Ok(boot)
+    })
+    .await;
+
+    match payload {
+        Ok(boot) => {
+            let mut ssr = boot["cards"]
+                .as_array()
+                .map(|c| cards_to_ssr(c, ""))
+                .unwrap_or_default();
+            ssr.push_str(&blocks_ssr(&boot["blocks"]));
+            render(&state, "Authors — Kindred", &boot, &ssr)
+        }
+        Err(e) => error_page(&state, e),
+    }
+}
+
+async fn similar_authors_json(
+    State(state): State<SharedState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let name = q.get("name").or_else(|| q.get("q")).cloned().unwrap_or_default();
+    let limit: u32 = q.get("limit").and_then(|v| v.parse().ok()).unwrap_or(10).clamp(1, 100);
+    if name.trim().is_empty() {
+        return AppError::BadRequest("name is required".into()).into_response();
+    }
+    let payload = blocking(state.clone(), move |s| s.corpus.similar_authors(name.trim(), limit)).await;
+    match payload {
+        Ok(rows) => {
+            let list: Vec<Value> = rows
+                .into_iter()
+                .map(|(author, shared)| json!({ "author": author, "shared_works": shared }))
+                .collect();
+            axum::Json(json!({ "authors": list })).into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+// ------------------------------------------------------------------ feeds
+
+fn rss(title: &str, link: &str, description: &str, items: &[WorkCard]) -> Response {
+    let mut x = String::with_capacity(2048 + items.len() * 400);
+    x.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\">\n<channel>\n");
+    x.push_str(&format!(
+        "<title>{}</title>\n<link>{}</link>\n<description>{}</description>\n<generator>kindred-rs</generator>\n",
+        esc(title), esc(link), esc(description)
+    ));
+    for c in items {
+        let url = format!("https://archiveofourown.org/works/{}", c.id);
+        x.push_str("<item>\n");
+        x.push_str(&format!("<title>{}</title>\n", esc(&c.title)));
+        x.push_str(&format!("<link>{}</link>\n", esc(&url)));
+        x.push_str(&format!("<guid isPermaLink=\"true\">{}</guid>\n", esc(&url)));
+        x.push_str(&format!(
+            "<description>{}</description>\n",
+            esc(&format!(
+                "by {} · {} words · {} kudos · {:?}",
+                c.authors.join(", "),
+                c.words,
+                c.kudos,
+                c.rating
+            ))
+        ));
+        if !c.updated.is_empty() {
+            x.push_str(&format!("<pubDate>{}</pubDate>\n", esc(&c.updated)));
+        }
+        x.push_str("</item>\n");
+    }
+    x.push_str("</channel>\n</rss>\n");
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/rss+xml; charset=utf-8")],
+        x,
+    )
+        .into_response()
+}
+
+async fn feed_tag(State(state): State<SharedState>, Path(file): Path<String>) -> Response {
+    // Axum 0.8 allows one parameter per path segment, so the ".xml" suffix is
+    // part of the captured value rather than of the pattern.
+    let id: u32 = match file.trim_end_matches(".xml").parse() {
+        Ok(id) => id,
+        Err(_) => return AppError::TagNotFound(0).into_response(),
+    };
+    let payload = blocking(state.clone(), move |s| {
+        let name = s
+            .corpus
+            .tag_row(id)?
+            .map(|(_, n)| display_tag_name(&n))
+            .unwrap_or_else(|| format!("tag {id}"));
+        let works = s.corpus.works_by_tag(id, 50, 0)?;
+        let cards = cards_from(&s.corpus, &works)?;
+        Ok((name, cards))
+    })
+    .await;
+    match payload {
+        Ok((name, cards)) => rss(
+            &format!("Kindred — {name}"),
+            &format!("https://kindred.polarisocial.xyz/tags/{id}"),
+            &format!("Works tagged {name}, from the local mirror"),
+            &cards,
+        ),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn feed_seed(
+    State(state): State<SharedState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let seed_raw = q.get("seed").cloned().unwrap_or_default();
+    let n: usize = q.get("n").and_then(|v| v.parse().ok()).unwrap_or(20).clamp(1, 50);
+    let seed_for_work = seed_raw.clone();
+    let payload = blocking(state.clone(), move |s| {
+        let eng = engine(s)?;
+        let id = eng
+            .index
+            .work_for_url_or_id(&seed_for_work)
+            .ok_or_else(|| AppError::InvalidSeed(seed_for_work.clone()))?;
+        let rec = eng.recommend(
+            id,
+            &RecReq { n, pool: s.cfg.pool_cap as usize, tune: s.cfg.tune.clone() },
+        )?;
+        let cards: Vec<WorkCard> = rec.items.into_iter().map(|i| i.card).collect();
+        Ok((rec.seed.title.clone(), cards))
+    })
+    .await;
+    match payload {
+        Ok((title, cards)) => rss(
+            &format!("Kindred — like {title}"),
+            &format!("https://kindred.polarisocial.xyz/recommend?seed={}", urlencode(&seed_raw)),
+            &format!("Recommendations seeded from {title}"),
+            &cards,
+        ),
+        Err(e) => e.into_response(),
+    }
+}
+
+// ------------------------------------------------------------------ media
+
+async fn media_index(State(state): State<SharedState>) -> Response {
+    let payload = blocking(state.clone(), move |s| {
+        let Some(cat) = s.catalog.as_ref() else {
+            let mut boot = list_boot("media", "Media", "AO3's media taxonomy.");
+            boot["note"] = json!("The harvest catalogue is not configured on this server.");
+            return Ok(boot);
+        };
+        let mut boot = list_boot(
+            "media",
+            "Media",
+            "AO3 groups fandoms under media. Counts are the catalogue's own, so they describe \
+             AO3 rather than this mirror.",
+        );
+        let rows: Vec<Value> = cat
+            .media
+            .iter()
+            .filter(|m| !m.fandoms.is_empty())
+            .map(|m| {
+                json!({
+                    "label": m.name,
+                    "href": format!("/media/{}/fandoms", m.path),
+                    "note": format!("{} fandoms · {} works on AO3",
+                                    m.fandoms.len(),
+                                    m.fandoms.iter().map(|f| f.works).sum::<i64>()),
+                    "value": m.fandoms.len(),
+                })
+            })
+            .collect();
+        boot["blocks"] = json!([{ "heading": "Media", "rows": rows }]);
+        boot["meta"] = json!({ "catalogue_fetched_at": cat.fetched_at, "fandoms": cat.fandoms });
+        Ok(boot)
+    })
+    .await;
+    match payload {
+        Ok(boot) => {
+            let ssr = blocks_ssr(&boot["blocks"]);
+            render(&state, "Media — Kindred", &boot, &ssr)
+        }
+        Err(e) => error_page(&state, e),
+    }
+}
+
+async fn media_fandoms(
+    State(state): State<SharedState>,
+    Path(media): Path<String>,
+) -> Response {
+    let payload = blocking(state.clone(), move |s| {
+        let Some(cat) = s.catalog.as_ref() else {
+            let mut boot = list_boot("media", "Media", "");
+            boot["note"] = json!("The harvest catalogue is not configured on this server.");
+            return Ok(boot);
+        };
+        let Some(entry) = cat.find(&media) else {
+            let mut boot = list_boot("media", "Media", "");
+            boot["note"] = json!(format!("No media called “{media}” is in the catalogue."));
+            return Ok(boot);
+        };
+        let mut boot = list_boot(
+            "media",
+            &format!("Fandoms in {}", entry.name),
+            "Biggest first, by the catalogue's work count. A name links to the tag page when \
+             this mirror holds that tag.",
+        );
+        let tops: Vec<&crate::catalog::CatalogFandom> = entry.fandoms.iter().take(300).collect();
+        let names: Vec<String> = tops.iter().map(|f| f.name.clone()).collect();
+        let ids = s.corpus.tag_ids_by_names(&names)?;
+        let rows: Vec<Value> = tops
+            .iter()
+            .map(|f| {
+                let href = match ids.get(&f.name.to_ascii_lowercase()) {
+                    Some(id) => format!("/tags/{id}"),
+                    None => format!("/search?q={}", urlencode(&f.name)),
+                };
+                json!({
+                    "label": f.name,
+                    "href": href,
+                    "note": format!("{} works on AO3", f.works),
+                    "value": f.works,
+                })
+            })
+            .collect();
+        boot["blocks"] = json!([{ "heading": format!("{} fandoms", entry.name), "rows": rows }]);
+        Ok(boot)
+    })
+    .await;
+    match payload {
+        Ok(boot) => {
+            let ssr = blocks_ssr(&boot["blocks"]);
+            render(&state, "Media — Kindred", &boot, &ssr)
+        }
+        Err(e) => error_page(&state, e),
+    }
+}
+
+// ------------------------------------------------------------------ themes
+
+async fn themes_page(State(state): State<SharedState>) -> Response {
+    let payload = blocking(state.clone(), move |s| {
+        let Some(db) = s.state_db.as_ref() else {
+            let mut boot = list_boot("themes", "Themes", "");
+            boot["note"] = json!(no_state());
+            return Ok(boot);
+        };
+        let families = db.tag_families(200)?;
+        let mut boot = list_boot(
+            "themes",
+            "Themes",
+            "Tag families: tags the recommender treats as the same idea, grouped by \
+             co-occurrence rather than by hand.",
+        );
+        let rows: Vec<Value> = families
+            .iter()
+            .map(|f| {
+                json!({
+                    "label": f.label,
+                    "href": format!("/themes/{}", f.id),
+                    "note": format!("{} tags", f.size),
+                    "value": f.size,
+                })
+            })
+            .collect();
+        boot["blocks"] = json!([{ "heading": "Families", "rows": rows }]);
+        Ok(boot)
+    })
+    .await;
+    match payload {
+        Ok(boot) => {
+            let ssr = blocks_ssr(&boot["blocks"]);
+            render(&state, "Themes — Kindred", &boot, &ssr)
+        }
+        Err(e) => error_page(&state, e),
+    }
+}
+
+async fn theme_page(State(state): State<SharedState>, Path(id): Path<i64>) -> Response {
+    let payload = blocking(state.clone(), move |s| {
+        let Some(db) = s.state_db.as_ref() else {
+            let mut boot = list_boot("themes", "Theme", "");
+            boot["note"] = json!(no_state());
+            return Ok(boot);
+        };
+        let Some(family) = db.tag_family(id)? else {
+            let mut boot = list_boot("themes", "Theme", "");
+            boot["note"] = json!("No family with that id.");
+            return Ok(boot);
+        };
+        let index = s.index().ok_or(AppError::Warming)?;
+        let members = db.tag_family_members(id, 400)?;
+        let rows: Vec<Value> = members
+            .iter()
+            .filter_map(|(tag_id, dist)| {
+                let name = index.tag_name(*tag_id as u32)?;
+                Some(json!({
+                    "label": display_tag_name(name),
+                    "href": format!("/tags/{tag_id}"),
+                    "note": format!("distance {dist:.3}"),
+                    "value": *dist,
+                }))
+            })
+            .collect();
+        let mut boot = list_boot(
+            "themes",
+            &family.label,
+            "Every tag in this family, nearest to the family's centre first.",
+        );
+        boot["blocks"] = json!([{ "heading": format!("{} tags", family.size), "rows": rows }]);
+        Ok(boot)
+    })
+    .await;
+    match payload {
+        Ok(boot) => {
+            let ssr = blocks_ssr(&boot["blocks"]);
+            render(&state, "Theme — Kindred", &boot, &ssr)
+        }
+        Err(e) => error_page(&state, e),
+    }
+}
+
+// ------------------------------------------------------------------ arena reads
+
+fn rating_rows(cards: &[WorkCard], ratings: &[crate::state_db::RatingRow]) -> Vec<Value> {
+    let by_id: HashMap<i64, &WorkCard> = cards.iter().map(|c| (c.id, c)).collect();
+    let mut out = Vec::with_capacity(ratings.len());
+    for (pos, r) in ratings.iter().enumerate() {
+        let Some(card) = by_id.get(&r.work_id) else { continue };
+        out.push(json!({
+            "label": format!("{}. {}", pos + 1, card.title),
+            "href": format!("/works/{}", card.id),
+            "note": format!("by {} · mu {:.0} φ {:.0} · {} comparisons · {}W {}L {}D",
+                            card.authors.join(", "), r.mu, r.phi, r.comparisons,
+                            r.wins, r.losses, r.draws),
+            "value": r.mu - r.phi,
+        }));
+    }
+    out
+}
+
+async fn leaderboard_page(State(state): State<SharedState>) -> Response {
+    let payload = blocking(state.clone(), move |s| {
+        let Some(db) = s.state_db.as_ref() else {
+            let mut boot = list_boot("leaderboard", "Leaderboard", "");
+            boot["note"] = json!(no_state());
+            return Ok(boot);
+        };
+        let index = s.index().ok_or(AppError::Warming)?;
+        let ratings = db.leaderboard(100)?;
+        let ids: Vec<i64> = ratings
+            .iter()
+            .filter(|r| index.work(r.work_id).is_some())
+            .map(|r| r.work_id)
+            .collect();
+        let works = s.corpus.works_by_ids(&ids)?;
+        let cards = cards_from(&s.corpus, &works)?;
+        let (rated, comparisons, judged) = db.arena_totals()?;
+        let mut boot = list_boot(
+            "leaderboard",
+            "Leaderboard",
+            "Ordered by the conservative bound mu − phi: a work with three lucky votes \
+             does not outrank one with three hundred.",
+        );
+        boot["blocks"] = json!([{ "heading": "Ratings", "rows": rating_rows(&cards, &ratings) }]);
+        boot["meta"] = json!({
+            "rated": rated, "comparisons": comparisons, "judged": judged,
+            "note": "Votes are the Go arena's; this page only reads them."
+        });
+        if ratings.is_empty() {
+            boot["note"] = json!("No work has been judged yet.");
+        }
+        Ok(boot)
+    })
+    .await;
+    match payload {
+        Ok(boot) => {
+            let ssr = blocks_ssr(&boot["blocks"]);
+            render(&state, "Leaderboard — Kindred", &boot, &ssr)
+        }
+        Err(e) => error_page(&state, e),
+    }
+}
+
+async fn leaderboard_json(State(state): State<SharedState>) -> Response {
+    let payload = blocking(state.clone(), move |s| {
+        let Some(db) = s.state_db.as_ref() else {
+            return Err(AppError::Unavailable("the state database is not configured".into()));
+        };
+        let (rated, comparisons, judged) = db.arena_totals()?;
+        Ok((db.leaderboard(100)?, rated, comparisons, judged))
+    })
+    .await;
+    match payload {
+        Ok((rows, rated, comparisons, judged)) => axum::Json(json!({
+            "ratings": rows, "rated": rated, "comparisons": comparisons, "judged": judged
+        }))
+        .into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn rank_page(State(state): State<SharedState>, Path(id): Path<i64>) -> Response {
+    let payload = blocking(state.clone(), move |s| {
+        let Some(db) = s.state_db.as_ref() else {
+            let mut boot = list_boot("rank", "Rating", "");
+            boot["note"] = json!(no_state());
+            return Ok(boot);
+        };
+        let index = s.index().ok_or(AppError::Warming)?;
+        let Some(work) = index.work(id) else {
+            let mut boot = list_boot("rank", "Rating", "");
+            boot["note"] = json!("No work with that id is in this mirror.");
+            return Ok(boot);
+        };
+        let works = s.corpus.works_by_ids(&[id])?;
+        let cards = cards_from(&s.corpus, &works)?;
+        let mut boot = list_boot("rank", &work.title, "How this work's arena rating moved.");
+        boot["cards"] = json!(cards);
+        match db.rating(id)? {
+            Some(r) => {
+                boot["meta"] = json!({
+                    "mu": r.mu, "phi": r.phi, "comparisons": r.comparisons,
+                    "wins": r.wins, "losses": r.losses, "draws": r.draws
+                });
+                let hist = db.rating_history(id, 20)?;
+                let rows: Vec<Value> = hist
+                    .iter()
+                    .map(|(at, mu, phi, c)| {
+                        json!({
+                            "label": at,
+                            "href": format!("/rank/{id}"),
+                            "note": format!("mu {mu:.0} · phi {phi:.0} · period {c}"),
+                            "value": mu,
+                        })
+                    })
+                    .collect();
+                boot["blocks"] = json!([{ "heading": "Rating history", "rows": rows }]);
+            }
+            None => {
+                boot["note"] = json!(format!(
+                    "This work has no arena rating. The arena has judged {id} zero times."
+                ));
+            }
+        }
+        Ok(boot)
+    })
+    .await;
+    match payload {
+        Ok(boot) => {
+            let mut ssr = boot["cards"]
+                .as_array()
+                .map(|c| cards_to_ssr(c, ""))
+                .unwrap_or_default();
+            ssr.push_str(&blocks_ssr(&boot["blocks"]));
+            render(&state, "Rating — Kindred", &boot, &ssr)
+        }
+        Err(e) => error_page(&state, e),
+    }
+}
+
+async fn rank_json(State(state): State<SharedState>, Path(id): Path<i64>) -> Response {
+    let payload = blocking(state.clone(), move |s| {
+        let Some(db) = s.state_db.as_ref() else {
+            return Err(AppError::Unavailable("the state database is not configured".into()));
+        };
+        let index = s.index().ok_or(AppError::Warming)?;
+        // The work existing and the work having a rating are two different
+        // facts: an unrated work is a 200 with `rated: false`, not a 404.
+        let exists = index.work(id).is_some();
+        Ok((exists, db.rating(id)?))
+    })
+    .await;
+    match payload {
+        Ok((true, Some(r))) => axum::Json(json!({ "rated": true, "rating": r })).into_response(),
+        Ok((true, None)) => axum::Json(json!({ "rated": false, "work_id": id })).into_response(),
+        Ok((false, _)) => AppError::WorkNotFound(id).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+// ------------------------------------------------------------------ eval, mirror
+
+async fn eval_page(State(state): State<SharedState>) -> Response {
+    let payload = blocking(state.clone(), move |s| {
+        let Some(db) = s.state_db.as_ref() else {
+            let mut boot = list_boot("eval", "Evaluation", "");
+            boot["note"] = json!(no_state());
+            return Ok(boot);
+        };
+        let runs = db.eval_runs(20)?;
+        let mut boot = list_boot(
+            "eval",
+            "Evaluation",
+            "Offline numbers from the eval runs the Go build recorded. These measure the \
+             recommender on held-out bookmarks, not on what readers of this site did.",
+        );
+        let rows: Vec<Value> = runs
+            .iter()
+            .map(|r| {
+                json!({
+                    "label": format!("run {} · {}", r.id, r.ran_at),
+                    "href": format!("/eval?run={}", r.id),
+                    "note": format!(
+                        "recall@{} {:.3} · nDCG {:.3} · coverage {:.2} · {} readers · {} held out · mode {}",
+                        r.k, r.recall_at_k, r.ndcg_at_k, r.coverage, r.readers, r.held_out, r.mode),
+                    "value": r.recall_at_k,
+                })
+            })
+            .collect();
+        boot["blocks"] = json!([{ "heading": "Runs", "rows": rows }]);
+        if runs.is_empty() {
+            boot["note"] = json!("No eval run has been recorded.");
+        }
+        Ok(boot)
+    })
+    .await;
+    match payload {
+        Ok(boot) => {
+            let ssr = blocks_ssr(&boot["blocks"]);
+            render(&state, "Evaluation — Kindred", &boot, &ssr)
+        }
+        Err(e) => error_page(&state, e),
+    }
+}
+
+async fn mirror_page(State(state): State<SharedState>) -> Response {
+    let payload = blocking(state.clone(), move |s| {
+        let index = s.index().ok_or(AppError::Warming)?;
+        let mut boot = list_boot(
+            "mirror",
+            "Mirror",
+            "What this server is reading, and what the Go build recorded about it.",
+        );
+        let mut blocks: Vec<Value> = vec![json!({
+            "heading": "This mirror",
+            "rows": [
+                {"label": "works", "href": null, "note": index.total_works.to_string()},
+                {"label": "tags", "href": null, "note": index.total_tags.to_string()},
+                {"label": "interactions", "href": null, "note": index.interactions.to_string()},
+                {"label": "newest work", "href": null, "note": index.max_updated.clone()},
+                {"label": "mirror version", "href": null, "note": index.mirror_version.clone()},
+                {"label": "index built", "href": null, "note": index.built_at.clone()},
+            ]
+        })];
+        if let Some(db) = s.state_db.as_ref() {
+            let embeds = db.embed_runs(5)?;
+            let rows: Vec<Value> = embeds
+                .iter()
+                .map(|(id, rows, dim, norm, built)| {
+                    json!({"label": format!("embed run {id}"),
+                           "href": null,
+                           "note": format!("{rows} rows · {dim}d · mean norm {norm:.3} · {built}"),
+                           "value": rows})
+                })
+                .collect();
+            blocks.push(json!({"heading": "Tag embeddings (Go build)", "rows": rows}));
+            let log = db.build_log(15)?;
+            let rows: Vec<Value> = log
+                .iter()
+                .map(|(at, step, detail)| {
+                    json!({"label": format!("{step}"), "href": null,
+                           "note": format!("{at} · {detail}"), "value": 0})
+                })
+                .collect();
+            blocks.push(json!({"heading": "Build log", "rows": rows}));
+        } else {
+            boot["note"] = json!(format!(
+                "The state database is not configured, so the build log and embedding \
+                 history are unavailable. {}", no_state()
+            ));
+        }
+        boot["blocks"] = json!(blocks);
+        Ok(boot)
+    })
+    .await;
+    match payload {
+        Ok(boot) => {
+            let ssr = blocks_ssr(&boot["blocks"]);
+            render(&state, "Mirror — Kindred", &boot, &ssr)
+        }
+        Err(e) => error_page(&state, e),
+    }
+}
+
+// ------------------------------------------------------------------ refusals
+
+const NOT_PORTED: &str = "This page exists in the Go build but is not ported. It writes reader \
+state — votes, marks, blocks, or a taste profile — and the port is read-only over the mirror. \
+Keeping one writer and one reader on the same tables is what stops the two implementations from \
+corrupting each other; the roadmap records the port as pending a vote-store migration.";
+
+async fn not_ported(State(state): State<SharedState>) -> Response {
+    let boot = json!({
+        "route": "not-ported",
+        "kind": "not-ported",
+        "title": "Not ported yet",
+        "lede": NOT_PORTED,
+        "note": "The mirror pages — search, works, tags, recommendations, neighbours, \
+                 underrated, authors, media, leaderboard, eval — all work.",
+        "blocks": [],
+        "cards": [],
+    });
+    let mut resp = render(&state, "Not ported — Kindred", &boot, "");
+    *resp.status_mut() = StatusCode::GONE;
+    resp
+}
+
+async fn not_ported_json() -> Response {
+    (
+        StatusCode::GONE,
+        axum::Json(json!({
+            "error": { "code": "NOT_PORTED", "message": NOT_PORTED }
+        })),
+    )
+        .into_response()
+}
+
+fn urlencode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+// Keep the use of Engine visible for readers: every page above gets its engine
+// from `engine(&AppState)`, never constructs one with a stale index.
+#[allow(dead_code)]
+fn _engine_is_required(s: &AppState) -> AppResult<Engine> {
+    engine(s)
+}

@@ -28,6 +28,39 @@ fn main() -> anyhow::Result<()> {
     }
 
     let corpus = Arc::new(Corpus::open(&cfg.corpus, cfg.pool_connections)?);
+
+    // Both optional: a missing state DB or catalogue disables the pages that
+    // read them, and the rest of the server is unaffected.
+    let state_db = match cfg.state_db.as_ref() {
+        Some(path) => match kindred_rs::state_db::StateDb::open(path) {
+            Ok(db) => {
+                tracing::info!(path = %path.display(), "state database opened read-only");
+                Some(Arc::new(db))
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "state database unavailable; arena pages degrade");
+                None
+            }
+        },
+        None => None,
+    };
+    let catalog = match cfg.catalog.as_ref() {
+        Some(path) => match kindred_rs::catalog::Catalog::load(path) {
+            Ok(cat) => {
+                tracing::info!(
+                    media = cat.media.len(),
+                    fandoms = cat.fandoms,
+                    "harvest catalogue loaded"
+                );
+                Some(Arc::new(cat))
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "catalogue unavailable; /media degrades");
+                None
+            }
+        },
+        None => None,
+    };
     let state = Arc::new(kindred_rs::AppState {
         corpus: corpus.clone(),
         index: RwLock::new(None),
@@ -35,6 +68,8 @@ fn main() -> anyhow::Result<()> {
         started: Instant::now(),
         version: build_rev(),
         limiter: kindred_rs::RateLimiter::new(cfg.rate_hour, cfg.rate_day),
+        state_db,
+        catalog,
         cfg: cfg.clone(),
     });
 

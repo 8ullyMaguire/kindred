@@ -13,7 +13,14 @@ ok()   { pass=$((pass+1)); printf '  ok   %s\n' "$1"; }
 bad()  { fail=$((fail+1)); printf '  FAIL %s\n' "$1"; }
 note() { printf '  ..   %s\n' "$1"; }
 
-code() { curl -s -o /dev/null -w '%{http_code}' --max-time 45 "$1" 2>/dev/null; }
+# One retry on 000 (a timeout under memory pressure is not the same failure as
+# a wrong status), and a 90 s ceiling because a cold tag scan can outlast 45.
+code() {
+  local c
+  c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 90 "$1" 2>/dev/null)
+  if [ "$c" = "000" ]; then sleep 2; c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 90 "$1" 2>/dev/null); fi
+  printf '%s' "$c"
+}
 # `grep -q` inside a pipeline exits early, which SIGPIPEs the writer; with
 # `pipefail` that turns a match into a failure once the body exceeds the pipe
 # buffer (64 KB). Match in the shell instead: no writer, no race.
@@ -100,6 +107,74 @@ has "$recpage" 'data-route="recommend"' && ok "recommend page" || bad "recommend
 has "$recpage" 'aria-live' && bad "aria-live must be client-rendered, not SSR" || ok "no SSR aria-live duplication"
 
 [ "$(code "$BASE/this/does/not/exist")" = "404" ] && ok "unknown page is 404" || bad "unknown page not 404"
+
+# --- P1 pages (mirror reads)
+p1() { # path, marker, [status]
+  local path="$1" want="${3:-200}" body code
+  code=$(curl -s -o /tmp/gate-body -w '%{http_code}' --max-time 120 "$BASE$path" 2>/dev/null)
+  body=$(cat /tmp/gate-body 2>/dev/null)
+  if [ "$code" = "$want" ] && { [ -z "$2" ] || has "$body" "$2"; }; then
+    ok "page $path"
+  else
+    bad "page $path -> $code${2:+ (marker missing)}"
+  fi
+}
+
+p1 "/neighbours" "Name a tag"
+p1 "/neighbours?tag=slow%20burn" "Co-occurring with"
+p1 "/underrated?n=5" "work blurb"
+p1 "/surprise" "Surprise me"
+p1 "/path/30788489?steps=3" "The path"
+p1 "/author?q=The_Dark_Wolf_Shiro" "Works by"
+p1 "/media" "Media"
+p1 "/themes" "Theme"
+p1 "/leaderboard" "mu"
+# An unrated work is a 200 with an explanation; a rated one shows history.
+p1 "/rank/30788489" "no arena rating"
+rated_id=$(curl -s --max-time 30 "$BASE/api/v1/arena/leaderboard" | python3 -c 'import json,sys
+try:
+    d=json.load(sys.stdin); print(d["ratings"][0]["work_id"] if d.get("ratings") else "")
+except Exception:
+    print("")' 2>/dev/null)
+if [ -n "$rated_id" ]; then p1 "/rank/$rated_id" "Rating history"; else note "no rated work to check"; skip=$((skip+1)); fi
+p1 "/eval" "Evaluation"
+p1 "/mirror" "This mirror"
+p1 "/feed/tags/14257.xml" "<rss"
+p1 "/feed/seed?seed=30788489" "<rss"
+
+# media detail: pick the first media link the index emitted
+media_path=$(curl -s --max-time 60 "$BASE/media" | grep -o 'href="/media/[^"]*/fandoms"' | head -1 | sed 's/^href="//; s/"$//')
+if [ -n "$media_path" ]; then p1 "$media_path" "Fandoms in"; else bad "media index emitted no media link"; fi
+
+# --- read-only arena/eval JSON
+[ "$(code "$BASE/api/v1/arena/leaderboard")" = "200" ] && ok "arena leaderboard json" || bad "arena leaderboard json"
+[ "$(code "$BASE/api/v1/arena/rank/30788489")" = "200" ] && ok "arena rank json" || bad "arena rank json"
+[ "$(code "$BASE/api/v1/authors/similar?name=The_Dark_Wolf_Shiro")" = "200" ] && ok "similar authors json" || bad "similar authors json"
+
+# --- writer routes: on a split deployment nginx hands them to the Go process;
+# on a direct run against the port they are explained 410s. Which world we are
+# in is measured, not assumed: /algo answering 200 means the split is live.
+if [ "$(code "$BASE/algo")" = "200" ]; then
+  ok "carve-out /algo (Go writer)"
+  [ "$(code "$BASE/profiles")" = "200" ] && ok "carve-out /profiles (Go writer)" || bad "carve-out /profiles"
+  [ "$(code "$BASE/api/v1/taste")" != "410" ] && ok "carve-out /api/v1/taste (Go writer)" || bad "taste carve-out missing"
+else
+  [ "$(code "$BASE/arena")" = "410" ] && ok "arena refused with 410" || bad "arena not 410"
+  [ "$(code "$BASE/algo")" = "410" ] && ok "algo refused with 410" || bad "algo not 410"
+  [ "$(code "$BASE/api/v1/taste")" = "410" ] && ok "taste refused with 410" || bad "taste not 410"
+fi
+
+# --- real-browser hydration (skipped when no chromium on this host)
+if (cd "$(dirname "$0")" && ./browser_check.sh "$BASE" >/tmp/browser-check.out 2>&1); then
+  ok "browser hydration ($(grep -o 'blurbs=[0-9]*' /tmp/browser-check.out | head -1))"
+else
+  if grep -q "SKIPPED" /tmp/browser-check.out 2>/dev/null; then
+    note "browser hydration skipped (no chromium)"
+    skip=$((skip+1))
+  else
+    bad "browser hydration: $(tail -2 /tmp/browser-check.out | head -1)"
+  fi
+fi
 
 # --- the old deployment must still answer, unchanged
 if curl -s -o /dev/null --max-time 5 http://127.0.0.1:8019/healthz; then
