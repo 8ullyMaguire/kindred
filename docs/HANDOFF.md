@@ -140,7 +140,8 @@ product decision because it changes 15 displayed ratings.
 | R17 | already shipped | `Retry-After: 5` on every 503 |
 | R18 | **built** — health reports the warm-up's own result | `self_test {seed, items, took_ms: 17594, ok: true}` |
 
-Gate after: **102 passed, 0 failed, 2 skipped** on `http://127.0.0.1:8031`.
+Gate after: **104 passed, 0 failed, 2 skipped** on both `http://127.0.0.1:8031` and
+`https://kindred.polarisocial.xyz`.
 `cargo test --offline` 50 passed; `node scripts/parity.mjs` → `50 pools, 48 algorithm
 cases, spec version 2`.
 
@@ -148,3 +149,15 @@ The lesson that cost an hour is in DECISIONS.md: **a zero grep is not an absence
 `grep "Retry-After"` misses `header::RETRY_AFTER`, `grep "noindex" src/` misses
 `web/index.html`, and a route named `mirror/status` is not the `mirror/age` the
 brainstorm asked for.
+
+### Two more bugs, both mine, both in the tooling
+
+- The gate's new R11 branch used `echo "$pub" | grep -q …` under `set -o pipefail`.
+  `grep -q` exits at the first match, `echo` takes SIGPIPE, the pipeline returns 141, and
+  a **successful** match reads as failure — it reported "neither a validator nor the
+  estate chrome" on a page carrying both. Fixed by writing to a temp file.
+- The load test counted `429` as a failure. `/api/v1/recommend` allows 120/hour and my
+  repeated gate runs exhausted it, so the "load failure" was the rate limiter working.
+  429s are now reported and excluded; other non-2xx still fail the run. Measured after
+  the fix: `p50 4 ms, p95 204 ms, p99 292 ms, max 351 ms, 106×200, 14×429, 0 other
+  non-2xx, RSS 223 MB` → LOAD PASS.

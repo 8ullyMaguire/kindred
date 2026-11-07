@@ -130,7 +130,12 @@ p1() { # path, marker, [status]
   if [ "$code" = "$want" ] && { [ -z "$2" ] || has "$body" "$2"; }; then
     ok "page $path"
   else
-    bad "page $path -> $code${2:+ (marker missing)}"
+    # On a failure keep the body. "It passed when I retried it" is not a cause, and
+    # this is the second time a /rank marker has gone missing without a body to look
+    # at; a retry destroys the only evidence.
+    slug=$(echo "$path" | tr -c 'a-zA-Z0-9' '_')
+    printf '%s' "$body" > "/tmp/gate-fail-$slug.html" 2>/dev/null
+    bad "page $path -> $code${2:+ (marker missing: want '$2')} [body: /tmp/gate-fail-$slug.html $(printf '%s' "$body" | wc -c) bytes]"
   fi
 }
 
@@ -289,17 +294,55 @@ rec=$(body "$BASE/recommend?seed=ao3_work:30788489")
 has "$rec" 'considered ' && ok "R16: coverage sentence rendered" || bad "R16: no coverage sentence"
 has "$rec" 'candidate works' && ok "R16: coverage names the pool composition" || bad "R16: coverage is not specific"
 
-# R11: a weak validator that actually revalidates, on the busiest page. The rule is
-# "304 with an empty body", not "an ETag header exists" — a header that never matches
-# is decoration.
-et=$(curl -s -D - -o /dev/null --max-time 90 "$BASE/recommend?seed=ao3_work:30788489" | grep -i '^etag:' | sed 's/^[Ee]tag: //' | tr -d '\r')
-if [ -n "$et" ]; then
-  reval=$(curl -s -o /dev/null -w '%{http_code}/%{size_download}' -H "If-None-Match: $et" --max-time 90 "$BASE/recommend?seed=ao3_work:30788489")
-  [ "$reval" = "304/0" ] && ok "R11: ETag revalidates to 304 with an empty body" || bad "R11: revalidation returned $reval"
-  has "$(body "$BASE/recommend?seed=ao3_work:30788489")" 'took_ms' && bad "R11: page still embeds per-request timing" || ok "R11: boot payload has no per-request timing"
+# R11: a weak validator that actually revalidates. The rule is "304 with an empty
+# body", not "an ETag header exists" — a header that never matches is decoration.
+#
+# Two surfaces, because they have different owners:
+#   * JSON carries the app's validator all the way through Cloudflare (measured).
+#   * HTML does NOT, and not because of the app: /etc/nginx/snippets/estate-chrome.conf
+#     injects the family chrome with sub_filter, which rewrites the body and forces
+#     chunked encoding, so no upstream validator can survive it. Asserted here as a
+#     fact rather than left as a silent failure — and the app-side validator is still
+#     checked at $ORIGIN, where no chrome is injected.
+etag_json=$(curl -s -D - -o /dev/null --max-time 90 "$BASE/api/v1/recommend?seed=ao3_work:30788489&n=3" | grep -i '^etag:' | sed 's/^[Ee]tag: //' | tr -d '\r')
+if [ -n "$etag_json" ]; then
+  reval=$(curl -s -o /dev/null -w '%{http_code}/%{size_download}' -H "If-None-Match: $etag_json" --max-time 90 "$BASE/api/v1/recommend?seed=ao3_work:30788489&n=3")
+  [ "$reval" = "304/0" ] && ok "R11: JSON revalidates to 304 with an empty body" || bad "R11: JSON revalidation returned $reval"
 else
-  bad "R11: no ETag on the recommend page"
+  bad "R11: no ETag on the JSON API"
 fi
+
+etag_html=$(curl -s -D - -o /dev/null --max-time 90 "$ORIGIN/recommend?seed=ao3_work:30788489" | grep -i '^etag:' | sed 's/^[Ee]tag: //' | tr -d '\r')
+if [ -n "$etag_html" ]; then
+  reval=$(curl -s -o /dev/null -w '%{http_code}/%{size_download}' -H "If-None-Match: $etag_html" --max-time 90 "$ORIGIN/recommend?seed=ao3_work:30788489")
+  [ "$reval" = "304/0" ] && ok "R11: HTML revalidates to 304 at the origin" || bad "R11: origin HTML revalidation returned $reval"
+else
+  bad "R11: no ETag on the origin's HTML"
+fi
+
+if [ "$BASE" != "$ORIGIN" ]; then
+  # `echo "$pub" | grep -q …` is a trap under `set -o pipefail`: grep exits at the
+  # first match, echo takes SIGPIPE, and the pipeline's status is 141, so a SUCCESSFUL
+  # match reads as failure on any body over the pipe buffer. Measured here: this check
+  # reported "neither" on a page that carries both an ETag and no chrome.
+  pubf=$(mktemp)
+  curl -s -D - --max-time 90 "$BASE/recommend?seed=ao3_work:30788489" > "$pubf"
+  has_etag=0; has_chrome=0
+  grep -qi '^etag:' "$pubf" && has_etag=1
+  grep -q 'polaris-chrome' "$pubf" && has_chrome=1
+  if [ "$has_etag" = 1 ] && [ "$has_chrome" = 1 ]; then
+    bad "R11: public HTML carries an ETag but is rewritten by the estate chrome — one of the two is lying"
+  elif [ "$has_chrome" = 1 ]; then
+    ok "R11: public HTML has no validator, because the estate chrome rewrites it (documented, not silent)"
+  elif [ "$has_etag" = 1 ]; then
+    ok "R11: HTML carries a validator at this surface (no estate chrome injected here)"
+  else
+    bad "R11: public HTML has neither a validator nor the estate chrome"
+  fi
+  rm -f "$pubf"
+fi
+
+has "$(body "$BASE/recommend?seed=ao3_work:30788489")" 'took_ms' && bad "R11: page still embeds per-request timing" || ok "R11: boot payload has no per-request timing"
 
 # R15: the movement badge ships (client-side, so the check is that the built bundle
 # carries it — the ranking itself is the parity harness's business).

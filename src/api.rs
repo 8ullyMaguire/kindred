@@ -45,7 +45,7 @@ pub fn router(state: SharedState) -> Router {
         .fallback(pages::not_found)
         // Inside compression, so the validator is computed on the unencoded body and
         // holds for every Accept-Encoding (which is why it is a weak validator).
-        .layer(middleware::from_fn(weak_etag))
+        .layer(middleware::from_fn_with_state(state.clone(), weak_etag))
         .layer(CompressionLayer::new())
         .layer(middleware::from_fn(trace_request))
         .layer(middleware::from_fn_with_state(state.clone(), security_headers))
@@ -551,7 +551,11 @@ async fn trace_request(req: Request<axum::body::Body>, next: Next) -> Response {
 /// Weak (`W/`) on purpose: this layer sits *under* gzip, so the same resource has two
 /// byte-identical-but-differently-encoded forms, which is exactly what a weak
 /// validator is defined to permit.
-async fn weak_etag(req: Request<Body>, next: Next) -> Response {
+async fn weak_etag(
+    State(state): State<SharedState>,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
     use std::hash::{Hash, Hasher};
 
     let inm = req
@@ -565,6 +569,19 @@ async fn weak_etag(req: Request<Body>, next: Next) -> Response {
         req.uri().path(),
         req.uri().query().unwrap_or("")
     );
+
+    // The API is a function of (mirror, path, query) — its payload carries
+    // `took_ms`, which must keep varying for the client, so hashing the body would
+    // make every response unique and the validator useless. Pages are the other way
+    // round: their bytes ARE the contract, so they are hashed after `page_meta()`
+    // removed the two per-request fields.
+    let structural = key.starts_with("/api/v1/");
+    let version = state
+        .index
+        .read()
+        .ok()
+        .and_then(|g| g.as_ref().map(|i| i.mirror_version.clone()))
+        .unwrap_or_default();
 
     let resp = next.run(req).await;
     if !is_get || resp.status() != StatusCode::OK {
@@ -588,8 +605,11 @@ async fn weak_etag(req: Request<Body>, next: Next) -> Response {
     };
 
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    version.hash(&mut h);
     key.hash(&mut h);
-    bytes.hash(&mut h);
+    if !structural {
+        bytes.hash(&mut h);
+    }
     let tag = format!("W/\"{:016x}\"", h.finish());
 
     if let Some(inm) = inm {

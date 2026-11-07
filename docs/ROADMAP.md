@@ -116,6 +116,27 @@ not a missing feature.
 The cold number is why the readiness flag exists and why the precomputed-tag-graph
 item (#8) is P2 rather than optional on this host.
 
+## Traps found in the tooling itself (2026-11-07, later)
+
+- **`echo "$x" | grep -q …` under `set -o pipefail` reports success as failure.** `grep -q`
+  exits at the first match, `echo` takes `SIGPIPE`, and the pipeline's status becomes 141 —
+  so a *successful* match reads as "not found" for any body bigger than the pipe buffer.
+  This produced a gate failure ("public HTML has neither a validator nor the estate chrome")
+  on a page that had both. Fixed by writing to a temp file and grepping the file. Any
+  `-q` grep in a `pipefail` script has this shape, and it fails *silently* in the safe-looking
+  direction only when the input is large — which is why it passed review for so long.
+- **A load test that counts 429s as failures measures the rate limiter.** `/api/v1/recommend`
+  allows 120/hour per client, and repeated gate runs exhaust that from one address. The
+  load test now separates `429` (limiter engaged, excluded, reported) from other non-2xx
+  (real failures), because counting them together answered a question nobody asked.
+- **`urllib` raises on 4xx**, so an uncaught `HTTPError` turned every 429 into "code 0,
+  connection failed" — the same conflation one layer down.
+- **Two gate runs at once share `/tmp/gate-body`.** The first `p1` failure I chased
+  (`/rank` marker missing) was almost certainly that collision plus a 14-load host: the
+  page returns the marker 3/3 when asked directly. The helper now keeps the failing body
+  at `/tmp/gate-fail-<path>.html` with its byte count, so the next occurrence is diagnosed
+  rather than retried.
+
 ## The port's own traps (learned while building P0)
 
 - **Stopping the last writer changes how a reader must open the database.** In WAL
@@ -350,7 +371,7 @@ not an absence. Every row below now says what was measured, not what was searche
 | id | item | state |
 | --- | --- | --- |
 | R10 | `/api/v1/mirror/status` reports `age_days` + `max_updated` | **already shipped** — I mis-reported it as absent; the gate now asserts it |
-| R11 | weak ETag + 304 revalidation, and no per-request timing in the SSR payload | **done** — body-hash validator inside the compression layer; `/recommend`, `/about`, `/` all revalidate to `304/0`. The recommend page never could: its boot JSON embedded `took_ms`, which is a bug in its own right (one URL, different bytes), so `page_meta()` strips it and `pool_cached`. Measured: `W/"ee8d5b17fe27430d"` → `304`, 0 bytes |
+| R11 | weak ETag + 304 revalidation, and no per-request timing in the SSR payload | **done, with one honest limit.** Pages hash their body; the API hashes `(mirror, path, query)` because its payload must keep carrying `took_ms`. Measured: JSON `W/"f28ab2b9a575e585"` → `304/0` **through Cloudflare**, HTML `W/"2e223a1c4dd085e8"` → `304/0` at the origin. HTML through the public hostname has **no** validator, and not because of this app: `/etc/nginx/snippets/estate-chrome.conf` injects the family chrome with `sub_filter`, which rewrites the body and forces chunked encoding, so no upstream validator can survive it. The gate asserts that fact instead of hiding it. The recommend page could not revalidate at all until `page_meta()` stopped shipping `took_ms`/`pool_cached` in the SSR boot — one URL, two bodies differing in a timing field |
 | R12 | `X-Kindred-Mirror-Version` on every response | **already shipped** (one middleware); gate asserts the header |
 | R13 | pages are `noindex` | **already shipped** — actually site-wide, which is a conflict with R2: the same meta tag that keeps 116k thin duplicates out of Google also keeps `/about` out |
 | R14 | copy results as CSV | **already shipped** in `Results.svelte` |
