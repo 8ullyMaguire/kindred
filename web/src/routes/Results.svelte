@@ -1,0 +1,190 @@
+<script>
+  import { onMount } from 'svelte';
+  import { api } from '../lib/api.js';
+  import { navigate } from '../lib/router.js';
+  import { DEFAULT_SPEC, rerank, resolveWeights } from '../lib/rerank.js';
+  import { applyFilters, defaultFilters, languages as collectLanguages } from '../lib/filters.js';
+  import { PRESETS, decodeTune, encodeTune, loadWeights, normalise, saveWeights } from '../lib/tune.js';
+  import WorkBlurb from '../components/WorkBlurb.svelte';
+  import TunePanel from '../components/TunePanel.svelte';
+  import FilterBar from '../components/FilterBar.svelte';
+
+  let { seed, tune, boot } = $props();
+
+  let spec = $state(DEFAULT_SPEC);
+  let seedCard = $state(boot?.seed ?? null);
+  let items = $state(boot?.items ?? []);
+  let meta = $state(boot?.meta ?? null);
+  let weights = $state(decodeTune(tune) || loadWeights(spec) || { ...DEFAULT_SPEC.defaults });
+  let filters = $state(defaultFilters());
+  let shown = $state(20);
+  let loading = $state(!boot);
+  let error = $state(null);
+  let copied = $state('');
+
+  const filtered = $derived(applyFilters(items, filters));
+  const ranked = $derived(rerank(filtered, spec, normalise(weights)));
+  const visible = $derived(ranked.slice(0, shown));
+  const langs = $derived(collectLanguages(items));
+
+  async function load() {
+    if (!seed) {
+      loading = false;
+      return;
+    }
+    loading = true;
+    try {
+      const body = await api.recommend(seed, 48);
+      seedCard = body.seed;
+      items = body.items;
+      meta = body.meta;
+    } catch (e) {
+      error = e;
+    } finally {
+      loading = false;
+    }
+  }
+
+  onMount(() => {
+    api
+      .spec()
+      .then((body) => {
+        if (body && body.spec) spec = body.spec;
+      })
+      .catch(() => {});
+    if (!boot) load();
+  });
+
+  // Persist the tune and keep it in the address bar, so a shared link reproduces
+  // the exact ordering without any server state.
+  $effect(() => {
+    saveWeights(weights);
+    const encoded = encodeTune(normalise(weights));
+    const url = new URL(window.location.href);
+    url.searchParams.set('tune', encoded);
+    window.history.replaceState({}, '', url.href);
+  });
+
+  $effect(() => {
+    // any filter change returns to the first page
+    filters;
+    shown = 20;
+  });
+
+  function setWeights(next) {
+    weights = normalise(next);
+  }
+
+  function applyPreset(key) {
+    weights = normalise(PRESETS[key].weights);
+  }
+
+  async function copyLinks() {
+    const text = visible.map((item) => item.url).join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = `copied ${visible.length} links`;
+    } catch {
+      copied = 'clipboard unavailable';
+    }
+    setTimeout(() => (copied = ''), 2000);
+  }
+
+  function downloadCsv() {
+    const head = 'work_id,title,authors,url,kudos,words,complete,updated\n';
+    const rows = visible
+      .map((item) =>
+        [
+          item.id,
+          `"${(item.title || '').replaceAll('"', '""')}"`,
+          `"${(item.authors || []).join(', ').replaceAll('"', '""')}"`,
+          item.url,
+          item.kudos,
+          item.words,
+          item.complete ? 'complete' : 'wip',
+          `"${item.updated || ''}"`,
+        ].join(','),
+      )
+      .join('\n');
+    const blob = new Blob([head + rows], { type: 'text/csv' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'kindred-recommendations.csv';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+</script>
+
+{#if !seed}
+  <section class="notice">
+    <h2>Start with a work</h2>
+    <p>Paste an AO3 work URL or a work id on the front page, or <a href="/">go back</a>.</p>
+  </section>
+{:else if loading}
+  <div class="skeleton" aria-busy="true">
+    <div class="skeleton-line w30"></div>
+    <div class="skeleton-line w80"></div>
+    <div class="skeleton-line w70"></div>
+    <div class="skeleton-line w60"></div>
+  </div>
+{:else if error}
+  <div class="notice error" role="alert">
+    <strong>{error.code || 'ERROR'}</strong> — {error.message}
+    <p><a href={`/search?q=${encodeURIComponent(seed)}`}>Search the mirror instead</a></p>
+  </div>
+{:else}
+  <section class="results">
+    <header class="results__header">
+      <h2 class="heading">Works like <em>{seedCard?.title}</em></h2>
+      <p class="byline">
+        seeded from <a href={`/works/${seedCard?.id}`}>{seedCard?.title}</a> by {seedCard?.authors?.join(', ')}
+      </p>
+      {#if meta}
+        <p class="meta-line">
+          {meta.pool.scored} scored · {ranked.length} after filters ·
+          {meta.took_ms} ms · tune {meta.tune}
+          {#if meta.degraded.length}
+            <span class="degraded" title="signals that could not run">degraded: {meta.degraded.join(', ')}</span>
+          {/if}
+        </p>
+      {/if}
+    </header>
+
+    <div class="results__layout">
+      <div class="results__list">
+        <div class="list-toolbar">
+          <p class="count" aria-live="polite">
+            Showing {visible.length} of {ranked.length}
+          </p>
+          <div class="toolbar-actions">
+            <button type="button" onclick={copyLinks}>Copy URLs</button>
+            <button type="button" onclick={downloadCsv}>CSV</button>
+            {#if copied}<span class="muted">{copied}</span>{/if}
+          </div>
+        </div>
+
+        <ul class="work index group">
+          {#each visible as item (item.id)}
+            <WorkBlurb work={item} score={item.rerank_score} rank={item.raw_rank + 1} evidence={item.evidence} />
+          {/each}
+        </ul>
+
+        {#if visible.length === 0}
+          <div class="empty" data-empty="true">
+            <p>No works survive these filters.</p>
+            <button type="button" onclick={() => (filters = defaultFilters())}>Clear filters</button>
+          </div>
+        {:else if shown < ranked.length}
+          <button class="show-more" type="button" onclick={() => (shown += 20)}>
+            Show 20 more
+          </button>
+        {/if}
+      </div>
+
+      <div class="results__side">
+        <TunePanel {weights} {spec} onChange={setWeights} onPreset={applyPreset} />
+        <FilterBar {filters} languages={langs} onChange={(next) => (filters = next)} />
+      </div>
+    </div>
+  </section>
+{/if}

@@ -1,0 +1,48 @@
+[Unit]
+Description=kindred-rs — read-only AO3 recommender (Rust/Axum port)
+Documentation=https://github.com/polarisocial/kindred
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# The port runs as the owner of the corpus for now. The Go service runs as
+# `kindre` with an ACL; before the cutover the mirror must either move to a
+# shared path or grant kindre traverse rights. Recorded in docs/ROADMAP.md.
+User=alvaro
+Group=alvaro
+WorkingDirectory=/home/alvaro/kindred-rs
+
+Environment=CORPUS=/home/alvaro/kindling-data/ao3_metadata.db
+Environment=WEB=/home/alvaro/kindred-rs-web
+Environment=MODE=full
+Environment=RUST_LOG=info,kindred_rs=info
+
+ExecStart=/usr/local/bin/kindred-rs serve \
+  --corpus ${CORPUS} \
+  --web-dir ${WEB} \
+  --listen 127.0.0.1:8030 \
+  --mode ${MODE}
+
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=20
+
+# The corpus is read-only; the corpus path is on a local disk owned by alvaro.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadOnlyPaths=/mnt/disk-important
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

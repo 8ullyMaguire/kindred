@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="A reading companion over a local snapshot of the Archive of Our Own" />
+    <meta name="robots" content="noindex" />
+    <title>Kindred — a reading companion for the Archive</title>
+    <link rel="icon" href="/favicon.svg" />
+    <link rel="prefetch" href="https://archiveofourown.org/" />
+  </head>
+  <body>
+    <ul id="skiplinks"><li><a href="#main">Main Content</a></li></ul>
+
+    <header id="header" class="region">
+      <h1 class="heading">
+        <a href="/"><span class="brand">Kindred</span><span class="logo" aria-hidden="true">♥</span></a>
+      </h1>
+      <nav aria-label="Primary navigation">
+        <ul class="primary navigation actions">
+          <li><a href="/fandoms">Fandoms</a></li>
+          <li><a href="/search">Search</a></li>
+          <li><a href="/about">About</a></li>
+          <li class="search">
+            <form action="/search" method="get" role="search">
+              <label class="landmark" for="header-search">Search works</label>
+              <input id="header-search" type="search" name="q" placeholder="Search works…" />
+              <button type="submit">Search</button>
+            </form>
+          </li>
+        </ul>
+      </nav>
+      <div class="clear"></div>
+    </header>
+
+    <div id="inner" class="wrapper">
+      <div id="main" class="region" role="main">
+        <div id="app"></div>
+      </div>
+    </div>
+
+    <footer id="footer" class="region">
+      <ul class="navigation actions">
+        <li><a href="/about">About</a></li>
+        <li><a href="/fandoms">Fandoms</a></li>
+        <li><a href="/api/v1/health">Health</a></li>
+        <li><a href="https://archiveofourown.org/" rel="noopener noreferrer">Archive of Our Own</a></li>
+      </ul>
+      <p class="footnote">
+        Kindred recommends from a static snapshot. Work metadata belongs to its
+        authors and the Archive of Our Own; every result links back to AO3.
+      </p>
+    </footer>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

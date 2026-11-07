@@ -1,0 +1,126 @@
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Instant;
+
+use crate::config::Config;
+use crate::corpus::Corpus;
+use crate::index::Index;
+
+/// Shared server state.
+///
+/// The corpus is the only thing that holds a SQLite connection, and every
+/// connection it holds is opened read-only. That is the offline invariant,
+/// expressed as a type layout rather than as a convention.
+pub struct AppState {
+    pub cfg: Config,
+    pub corpus: Arc<Corpus>,
+    pub index: RwLock<Option<Arc<Index>>>,
+    pub ready: AtomicBool,
+    pub started: Instant,
+    pub version: &'static str,
+    pub limiter: RateLimiter,
+}
+
+impl AppState {
+    pub fn index(&self) -> Option<Arc<Index>> {
+        self.index.read().ok().and_then(|g| g.clone())
+    }
+}
+
+/// A fixed-window limiter per client key.
+///
+/// It counts SUCCESSFUL requests only: a 404 or a malformed seed must not
+/// consume a reader's budget. That means the check happens before the work and
+/// the record happens after a 2xx, which is why the two calls are separate.
+pub struct RateLimiter {
+    inner: Mutex<std::collections::HashMap<String, Window>>,
+    hour: u32,
+    day: u32,
+}
+
+struct Window {
+    hour_start: u64,
+    day_start: u64,
+    hour_count: u32,
+    day_count: u32,
+}
+
+pub struct Limit {
+    pub allowed: bool,
+    pub retry_after: u64,
+}
+
+impl RateLimiter {
+    pub fn new(hour: u32, day: u32) -> Self {
+        Self {
+            inner: Mutex::new(Default::default()),
+            hour,
+            day,
+        }
+    }
+
+    fn now() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
+
+    fn entry<'a>(
+        guard: &'a mut std::collections::HashMap<String, Window>,
+        key: &str,
+        now: u64,
+    ) -> &'a mut Window {
+        let w = guard.entry(key.to_string()).or_insert(Window {
+            hour_start: now,
+            day_start: now,
+            hour_count: 0,
+            day_count: 0,
+        });
+        if now.saturating_sub(w.hour_start) >= 3600 {
+            w.hour_start = now;
+            w.hour_count = 0;
+        }
+        if now.saturating_sub(w.day_start) >= 86_400 {
+            w.day_start = now;
+            w.day_count = 0;
+        }
+        w
+    }
+
+    pub fn check(&self, key: &str) -> Limit {
+        let now = Self::now();
+        let mut guard = match self.inner.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let w = Self::entry(&mut guard, key, now);
+        if w.hour_count >= self.hour {
+            return Limit {
+                allowed: false,
+                retry_after: 3600 - now.saturating_sub(w.hour_start),
+            };
+        }
+        if w.day_count >= self.day {
+            return Limit {
+                allowed: false,
+                retry_after: 86_400 - now.saturating_sub(w.day_start),
+            };
+        }
+        Limit {
+            allowed: true,
+            retry_after: 0,
+        }
+    }
+
+    pub fn record(&self, key: &str) {
+        let now = Self::now();
+        let mut guard = match self.inner.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        let w = Self::entry(&mut guard, key, now);
+        w.hour_count += 1;
+        w.day_count += 1;
+    }
+}

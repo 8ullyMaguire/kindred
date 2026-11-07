@@ -1,0 +1,7 @@
+/target
+/web/node_modules
+/web/dist
+/web/.parity-fixtures.json
+*.db
+*.db-wal
+*.db-shm

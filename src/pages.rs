@@ -1,0 +1,511 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
+use serde_json::{json, Value};
+
+use crate::api::{search_payload, tag_payload, SharedState};
+use crate::assets;
+use crate::engine::{Engine, RecReq};
+use crate::error::{AppError, AppResult};
+use crate::model::{display_tag_name, rating_class, WorkCard};
+use crate::AppState;
+
+pub fn router(_state: SharedState) -> Router<SharedState> {
+    Router::new()
+        .route("/", get(home))
+        .route("/search", get(search_page))
+        .route("/works/{id}", get(work_page))
+        .route("/work/{id}", get(work_redirect))
+        .route("/recommend", get(recommend_page))
+        .route("/tags/{id}", get(tag_page))
+        .route("/tag/{id}", get(tag_redirect))
+        .route("/fandoms", get(fandoms_page))
+        .route("/about", get(about_page))
+        .route("/assets/{*path}", get(assets::asset))
+        .route("/favicon.svg", get(assets::root_asset))
+        .route("/robots.txt", get(robots))
+}
+
+async fn blocking<T, F>(state: SharedState, f: F) -> AppResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&AppState) -> AppResult<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(move || f(&state))
+        .await
+        .map_err(|e| AppError::Internal(format!("worker join: {e}")))?
+}
+
+fn engine(state: &AppState) -> AppResult<Engine> {
+    let index = state.index().ok_or(AppError::Warming)?;
+    Ok(Engine::new(state.corpus.clone(), index))
+}
+
+// ------------------------------------------------------------------ pages
+
+async fn home(State(state): State<SharedState>) -> Response {
+    let payload = blocking(state.clone(), move |s| {
+        let index = s.index().ok_or(AppError::Warming)?;
+        let top = index.top_works(12);
+        let ids: Vec<i64> = top.iter().map(|w| w.id).collect();
+        let tags = s.corpus.tags_for_works(&ids)?;
+        let summaries = s.corpus.summaries(&ids)?;
+        let cards: Vec<WorkCard> = top
+            .iter()
+            .map(|w| {
+                crate::engine::card_from(
+                    w,
+                    tags.get(&w.id).cloned().unwrap_or_default(),
+                    summaries.get(&w.id).cloned().flatten(),
+                )
+            })
+            .collect();
+        Ok(json!({
+            "route": "home",
+            "stats": {
+                "works": index.total_works,
+                "tags": index.total_tags,
+                "interactions": index.interactions,
+                "fandoms": index.fandoms.len(),
+            },
+            "mirror": index.mirror_version,
+            "examples": cards,
+        }))
+    })
+    .await;
+
+    match payload {
+        Ok(boot) => {
+            let ssr = boot["examples"]
+                .as_array()
+                .map(|cards| cards_to_ssr(cards, "Popular on this mirror"))
+                .unwrap_or_default();
+            render(&state, "Kindred — a reading companion for the Archive", &boot, &ssr)
+        }
+        Err(e) => error_page(&state, e),
+    }
+}
+
+async fn search_page(
+    State(state): State<SharedState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let query = q.get("q").cloned().unwrap_or_default();
+    if query.trim().is_empty() {
+        return render(
+            &state,
+            "Search — Kindred",
+            &json!({"route": "search", "q": "", "works": [], "note": "Type a title or author"}),
+            "",
+        );
+    }
+    let query_for_search = query.clone();
+    let payload = blocking(state.clone(), move |s| search_payload(s, &query_for_search, 50)).await;
+    match payload {
+        Ok(mut boot) => {
+            boot["route"] = json!("search");
+            let ssr = boot["works"]
+                .as_array()
+                .map(|cards| cards_to_ssr(cards, "Works matching your search"))
+                .unwrap_or_default();
+            render(&state, &format!("Search: {query} — Kindred"), &boot, &ssr)
+        }
+        Err(e) => error_page(&state, e),
+    }
+}
+
+async fn work_page(State(state): State<SharedState>, Path(id): Path<i64>) -> Response {
+    let payload = blocking(state.clone(), move |s| {
+        let eng = engine(s)?;
+        let card = eng.card(id)?.ok_or(AppError::WorkNotFound(id))?;
+        let rec = eng.recommend(
+            id,
+            &RecReq {
+                n: 10,
+                pool: s.cfg.pool_cap as usize,
+                tune: s.cfg.tune.clone(),
+            },
+        )?;
+        Ok(json!({
+            "route": "work",
+            "work": card,
+            "recommendations": rec.items,
+            "meta": rec.meta,
+        }))
+    })
+    .await;
+
+    match payload {
+        Ok(mut boot) => {
+            let card: WorkCard = serde_json::from_value(boot["work"].clone()).unwrap();
+            let mut ssr = format!(
+                "<header class=\"work-page__header\"><h2 class=\"heading\">{}</h2><p class=\"byline\">by {}</p></header>",
+                esc(&card.title),
+                esc(&card.authors.join(", "))
+            );
+            ssr.push_str(&format!("<p class=\"datetime\">{}</p>", esc(&card.updated)));
+            ssr.push_str("<h3>More like this</h3>");
+            if let Some(items) = boot["recommendations"].as_array() {
+                ssr.push_str(&cards_to_ssr(items, ""));
+            }
+            boot["ssr"] = json!(true);
+            render(&state, &format!("{} — Kindred", card.title), &boot, &ssr)
+        }
+        Err(e) => error_page(&state, e),
+    }
+}
+
+async fn recommend_page(
+    State(state): State<SharedState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let seed_raw = q.get("seed").cloned().unwrap_or_default();
+    if seed_raw.trim().is_empty() {
+        return render(
+            &state,
+            "Recommend — Kindred",
+            &json!({
+                "route": "recommend",
+                "seed": null,
+                "items": [],
+                "meta": null,
+                "note": "Paste an AO3 work URL or a work id to start"
+            }),
+            "",
+        );
+    }
+    let n: usize = q.get("n").and_then(|v| v.parse().ok()).unwrap_or(20);
+    let tune = q.get("tune").cloned().unwrap_or_else(|| state.cfg.tune.clone());
+    let payload = blocking(state.clone(), move |s| {
+        let eng = engine(s)?;
+        let id = eng
+            .index
+            .work_for_url_or_id(&seed_raw)
+            .ok_or_else(|| AppError::InvalidSeed(seed_raw.clone()))?;
+        let rec = eng.recommend(
+            id,
+            &RecReq {
+                n: n.min(s.cfg.max_results as usize),
+                pool: s.cfg.pool_cap as usize,
+                tune,
+            },
+        )?;
+        Ok(json!({
+            "route": "recommend",
+            "seed": rec.seed,
+            "items": rec.items,
+            "meta": rec.meta,
+        }))
+    })
+    .await;
+
+    match payload {
+        Ok(boot) => {
+            let ssr = boot["items"]
+                .as_array()
+                .map(|cards| cards_to_ssr(cards, "Recommended"))
+                .unwrap_or_default();
+            render(&state, "Recommendations — Kindred", &boot, &ssr)
+        }
+        Err(e) => error_page(&state, e),
+    }
+}
+
+async fn tag_page(State(state): State<SharedState>, Path(id): Path<u32>) -> Response {
+    let payload = blocking(state.clone(), move |s| tag_payload(s, id)).await;
+    match payload {
+        Ok(mut boot) => {
+            boot["route"] = json!("tag");
+            let ssr = boot["works"]
+                .as_array()
+                .map(|cards| cards_to_ssr(cards, "Works tagged"))
+                .unwrap_or_default();
+            let name = boot["tag"]["name"].as_str().unwrap_or("Tag").to_string();
+            render(&state, &format!("{name} — Kindred"), &boot, &ssr)
+        }
+        Err(e) => error_page(&state, e),
+    }
+}
+
+async fn fandoms_page(State(state): State<SharedState>) -> Response {
+    match state.index() {
+        Some(index) => {
+            let boot = json!({
+                "route": "fandoms",
+                "fandoms": index.fandoms,
+                "total": index.fandoms.len(),
+            });
+            let mut ssr = String::from("<h2>Fandoms</h2><ul class=\"fandom-index\">");
+            for f in index.fandoms.iter().take(60) {
+                ssr.push_str(&format!(
+                    "<li><a href=\"/tags/{}\">{}</a> <span class=\"count\">{} works</span></li>",
+                    f.id,
+                    esc(&f.name),
+                    f.works
+                ));
+            }
+            ssr.push_str("</ul>");
+            render(&state, "Fandoms — Kindred", &boot, &ssr)
+        }
+        None => error_page(&state, AppError::Warming),
+    }
+}
+
+async fn about_page(State(state): State<SharedState>) -> Response {
+    let boot = match state.index() {
+        Some(index) => json!({
+            "route": "about",
+            "stats": {
+                "works": index.total_works,
+                "tags": index.total_tags,
+                "interactions": index.interactions,
+            },
+            "mirror": index.mirror_version,
+            "max_updated": index.max_updated,
+        }),
+        None => json!({"route": "about", "stats": null}),
+    };
+    render(
+        &state,
+        "About — Kindred",
+        &boot,
+        "<h2>About Kindred</h2><p>A reading companion over a local snapshot of the Archive of Our Own. Nothing on this site fetches from AO3 while you wait.</p>",
+    )
+}
+
+async fn work_redirect(Path(id): Path<i64>) -> Response {
+    redirect(format!("/works/{id}"))
+}
+
+async fn tag_redirect(Path(id): Path<u32>) -> Response {
+    redirect(format!("/tags/{id}"))
+}
+
+fn redirect(to: String) -> Response {
+    let mut resp = StatusCode::MOVED_PERMANENTLY.into_response();
+    if let Ok(v) = HeaderValue::from_str(&to) {
+        resp.headers_mut().insert(header::LOCATION, v);
+    }
+    resp
+}
+
+async fn robots() -> Response {
+    let mut resp = (
+        StatusCode::OK,
+        "User-agent: *\nDisallow: /api/\nAllow: /\n",
+    )
+        .into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    resp
+}
+
+pub async fn not_found(State(state): State<SharedState>) -> Response {
+    not_found_inner(&state).await
+}
+
+async fn not_found_inner(state: &Arc<AppState>) -> Response {
+    let mut resp = render(
+        state,
+        "Not found — Kindred",
+        &json!({"route": "notfound", "path": null}),
+        "<h2>This page does not exist</h2><p>Check the address, or <a href=\"/\">start from the front page</a>.</p>",
+    );
+    *resp.status_mut() = StatusCode::NOT_FOUND;
+    resp
+}
+
+fn error_page(state: &Arc<AppState>, err: AppError) -> Response {
+    let status = err.status();
+    let mut resp = render(
+        state,
+        "Something went wrong — Kindred",
+        &json!({"route": "error", "code": err.code(), "message": err.to_string()}),
+        &format!(
+            "<h2>Something went wrong</h2><p class=\"error-code\">{}</p><p>{}</p><p><a href=\"/\">Back to the front page</a></p>",
+            esc(err.code()),
+            esc(&err.to_string())
+        ),
+    );
+    *resp.status_mut() = status;
+    resp
+}
+
+// ------------------------------------------------------------------ shell
+
+fn render(state: &Arc<AppState>, title: &str, boot: &Value, ssr: &str) -> Response {
+    let index_path = state.cfg.web_dir.join("index.html");
+    let shell = match std::fs::read_to_string(&index_path) {
+        Ok(s) => s,
+        Err(_) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the Svelte build is missing: run `pnpm -C web build` and point --web-dir at web/dist",
+            )
+                .into_response()
+        }
+    };
+    let marker = "<div id=\"app\"></div>";
+    if !shell.contains(marker) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "web/index.html has no <div id=\"app\"></div> mount point",
+        )
+            .into_response();
+    }
+    let boot_json = boot.to_string();
+    let injection = format!(
+        "<div id=\"app\" data-route=\"{}\" data-boot=\"{}\"><div id=\"ssr\">{}</div></div>",
+        esc(boot.get("route").and_then(|r| r.as_str()).unwrap_or("unknown")),
+        esc_attr(&boot_json),
+        ssr
+    );
+    let mut html = shell.replacen(marker, &injection, 1);
+    // The title is authoritative from the server so a shared link reads right
+    // even before the SPA mounts.
+    if let (Some(start), Some(end)) = (html.find("<title>"), html.find("</title>")) {
+        if end > start {
+            html.replace_range(start + 7..end, &esc(title));
+        }
+    } else {
+        html = html.replacen("</head>", &format!("<title>{}</title></head>", esc(title)), 1);
+    }
+    let mut resp = (StatusCode::OK, html).into_response();
+    let h = resp.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    // Pages carry a live recommendation; never let a proxy serve yesterday's.
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    resp
+}
+
+fn cards_to_ssr(cards: &[Value], heading: &str) -> String {
+    let mut out = String::new();
+    if !heading.is_empty() {
+        out.push_str(&format!("<h2>{}</h2>", esc(heading)));
+    }
+    out.push_str("<ul class=\"work index group\">");
+    for card in cards {
+        let Ok(card) = serde_json::from_value::<WorkCard>(card.clone()) else {
+            continue;
+        };
+        out.push_str(&blurb(&card));
+    }
+    out.push_str("</ul>");
+    out
+}
+
+fn blurb(card: &WorkCard) -> String {
+    let mut tags = String::new();
+    for tag in &card.tags {
+        tags.push_str(&format!(
+            "<li><a class=\"tag\" href=\"/tags/{}\">{}</a></li>",
+            tag.id,
+            esc(&tag.name)
+        ));
+    }
+    let fandoms = card
+        .fandoms
+        .iter()
+        .map(|f| {
+            format!(
+                "<a class=\"tag\" href=\"/tags/{}\">{}</a>",
+                f.id,
+                esc(&f.name)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let summary = card
+        .summary
+        .as_deref()
+        .map(|s| {
+            let trimmed: String = s.chars().take(800).collect();
+            format!(
+                "<h6 class=\"landmark heading\">Summary</h6><blockquote class=\"userstuff summary\">{}</blockquote>",
+                esc(trimmed.trim())
+            )
+        })
+        .unwrap_or_default();
+    let chapters = if card.chapters.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<dt class=\"chapters\">Chapters:</dt><dd class=\"chapters\">{}</dd>",
+            esc(&card.chapters)
+        )
+    };
+    format!(
+        "<li id=\"work_{id}\" class=\"work blurb group\" role=\"article\">\
+           <div class=\"header module\">\
+             <h4 class=\"heading\"><a href=\"/works/{id}\">{title}</a> by <span class=\"byline\">{authors}</span></h4>\
+             <h5 class=\"fandoms heading\"><span class=\"landmark\">Fandoms:</span> {fandoms}</h5>\
+             <p class=\"datetime\">{updated}</p>\
+           </div>\
+           <h6 class=\"landmark heading\">Tags</h6>\
+           <ul class=\"tags commas\">{tags}</ul>\
+           {summary}\
+           <dl class=\"stats\">\
+             <dt class=\"language\">Language:</dt><dd class=\"language\">{language}</dd>\
+             <dt class=\"words\">Words:</dt><dd class=\"words\">{words}</dd>\
+             {chapters}\
+             <dt class=\"kudos\">Kudos:</dt><dd class=\"kudos\">{kudos}</dd>\
+             <dt class=\"bookmarks\">Bookmarks:</dt><dd class=\"bookmarks\">{bookmarks}</dd>\
+             <dt class=\"hits\">Hits:</dt><dd class=\"hits\">{hits}</dd>\
+           </dl>\
+         </li>",
+        id = card.id,
+        title = esc(&card.title),
+        authors = esc(&card.authors.join(", ")),
+        fandoms = fandoms,
+        updated = esc(&card.updated),
+        tags = tags,
+        summary = summary,
+        language = esc(if card.language.is_empty() { "—" } else { &card.language }),
+        words = card.words,
+        chapters = chapters,
+        kudos = card.kudos,
+        bookmarks = card.bookmarks,
+        hits = card.hits,
+    )
+}
+
+fn esc(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    for c in raw.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn esc_attr(raw: &str) -> String {
+    esc(raw)
+}
+
+/// Kept for the HTML that names a tag generically (e.g. a 404 body).
+#[allow(dead_code)]
+fn tag_label(raw: &str) -> String {
+    esc(&display_tag_name(raw))
+}
+
+/// Kept for the rating badge the SPA renders; the SSR blurb omits icons.
+#[allow(dead_code)]
+fn rating_css(rating: &str) -> &'static str {
+    rating_class(rating)
+}

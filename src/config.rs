@@ -1,0 +1,176 @@
+use std::path::PathBuf;
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub corpus: PathBuf,
+    pub listen: String,
+    pub web_dir: PathBuf,
+    pub mode: String,
+    pub rate_hour: u32,
+    pub rate_day: u32,
+    pub max_results: u32,
+    pub pool_cap: u32,
+    pub evidence_limit: u32,
+    pub tune: String,
+    pub secret: String,
+    pub debug: bool,
+    pub preflight: bool,
+    pub pool_connections: usize,
+}
+
+impl Config {
+    pub fn from_args(args: &[String]) -> anyhow::Result<Self> {
+        let mut cfg = Self {
+            corpus: std::env::var("KINDRED_CORPUS")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| PathBuf::from("/home/alvaro/kindling-data/ao3_metadata.db")),
+            listen: std::env::var("KINDRED_LISTEN").unwrap_or_else(|_| "127.0.0.1:8030".into()),
+            web_dir: std::env::var("KINDRED_WEB_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| PathBuf::from("web/dist")),
+            mode: std::env::var("KINDRED_MODE").unwrap_or_else(|_| "full".into()),
+            rate_hour: env_u32("KINDRED_RATE_HOUR", 120)?,
+            rate_day: env_u32("KINDRED_RATE_DAY", 1200)?,
+            max_results: env_u32("KINDRED_MAX_RESULTS", 50)?,
+            pool_cap: env_u32("KINDRED_POOL_CAP", 1200)?,
+            evidence_limit: env_u32("KINDRED_EVIDENCE_LIMIT", 4000)?,
+            tune: std::env::var("KINDRED_TUNE").unwrap_or_else(|_| "full".into()),
+            secret: std::env::var("KINDRED_SECRET").unwrap_or_default(),
+            debug: std::env::var("KINDRED_DEBUG").map(|v| v == "1" || v == "true").unwrap_or(false),
+            preflight: false,
+            pool_connections: 4,
+        };
+
+        let mut i = 0;
+        while i < args.len() {
+            let arg = args[i].as_str();
+            let take = |i: &mut usize| -> anyhow::Result<String> {
+                *i += 1;
+                args.get(*i)
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("{arg} needs a value"))
+            };
+            match arg {
+                "serve" | "--preflight" => {
+                    if arg == "--preflight" {
+                        cfg.preflight = true;
+                    }
+                }
+                "--corpus" => cfg.corpus = PathBuf::from(take(&mut i)?),
+                "--listen" => cfg.listen = take(&mut i)?,
+                "--web-dir" => cfg.web_dir = PathBuf::from(take(&mut i)?),
+                "--mode" => cfg.mode = take(&mut i)?,
+                "-h" | "--help" => {
+                    println!(
+                        "kindred-rs serve [--corpus PATH] [--listen ADDR] [--web-dir DIR]\n\
+                         \x20             [--mode full|lite] [--preflight] [--version]"
+                    );
+                    std::process::exit(0);
+                }
+                other if other.starts_with('-') => {
+                    anyhow::bail!("unknown flag {other}; see --help")
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Cross-field validation. Refuse to start on nonsense rather than failing
+    /// on the first request: a wrong rate limit is invisible until it matters.
+    pub fn validate(&mut self) -> anyhow::Result<()> {
+        let mut errors = Vec::new();
+
+        if !self.corpus.is_file() {
+            errors.push(format!("corpus {} does not exist or is not a file", self.corpus.display()));
+        }
+        if self.corpus == PathBuf::from("-") {
+            errors.push("corpus must be a path to the mirror, not stdin".into());
+        }
+        if self.mode != "full" && self.mode != "lite" {
+            errors.push(format!("mode must be full or lite, got {:?}", self.mode));
+        }
+        if self.max_results == 0 {
+            errors.push("max_results must be > 0".into());
+        }
+        if self.pool_cap == 0 {
+            errors.push("pool_cap must be > 0".into());
+        }
+        if self.pool_cap > 5000 {
+            errors.push(format!("pool_cap {} exceeds 5000; latency is linear in the pool", self.pool_cap));
+        }
+        if self.max_results > self.pool_cap {
+            errors.push(format!(
+                "max_results ({}) > pool_cap ({}): a client could request more results than the pool holds",
+                self.max_results, self.pool_cap
+            ));
+        }
+        if self.rate_hour == 0 || self.rate_day == 0 {
+            errors.push("rate limits must be positive".into());
+        }
+        if self.rate_day < self.rate_hour {
+            errors.push(format!(
+                "rate_day ({}) < rate_hour ({}): the daily window would expire before the hourly one",
+                self.rate_day, self.rate_hour
+            ));
+        }
+        if self.tune != "full" && self.tune != "lite" && self.tune != "quality" {
+            errors.push(format!("unknown tune {:?}; known: full, lite, quality", self.tune));
+        }
+        if self.listen.parse::<std::net::SocketAddr>().is_err() {
+            errors.push(format!("listen {:?} is not host:port", self.listen));
+        }
+        if self.web_dir.join("index.html").is_file() {
+            // good
+        } else if !self.preflight {
+            errors.push(format!(
+                "web_dir {} has no index.html; build the Svelte app first (pnpm -C web build)",
+                self.web_dir.display()
+            ));
+        }
+        if self.secret == "dev-only-change-me" {
+            errors.push("KINDRED_SECRET is the development placeholder; set a real value".into());
+        }
+        if self.secret.is_empty() {
+            self.secret = random_secret();
+        }
+        if self.pool_connections == 0 {
+            self.pool_connections = 4;
+        }
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!(
+                "invalid configuration:\n  - {}",
+                errors.join("\n  - ")
+            ))
+        }
+    }
+}
+
+fn env_u32(name: &str, default: u32) -> anyhow::Result<u32> {
+    match std::env::var(name) {
+        Ok(v) => v
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| anyhow::anyhow!("{name}={v:?} is not a non-negative integer")),
+        Err(_) => Ok(default),
+    }
+}
+
+/// No secret literal ever ships. A fresh random value per process is enough
+/// because nothing in the port signs or persists a session yet; if a signed
+/// cookie arrives, this must become a required configured value.
+fn random_secret() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    format!("{:032x}", nanos ^ ((pid as u128) << 64) ^ 0x9e3779b97f4a7c15u128)
+}

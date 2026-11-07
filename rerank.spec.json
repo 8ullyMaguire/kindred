@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "fields": [
+    "tag_overlap",
+    "neighbourhood",
+    "collab",
+    "popularity",
+    "quality",
+    "recency",
+    "length_fit"
+  ],
+  "caps": {
+    "popularity": 0.35,
+    "collab": 0.25
+  },
+  "defaults": {
+    "tag_overlap": 0.26,
+    "neighbourhood": 0.2,
+    "collab": 0.16,
+    "popularity": 0.12,
+    "quality": 0.09,
+    "recency": 0.09,
+    "length_fit": 0.08
+  },
+  "tie_break": ["score", "kudos", "id"]
+}
