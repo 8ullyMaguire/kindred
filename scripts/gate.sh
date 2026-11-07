@@ -267,6 +267,16 @@ else
   bad "backup/restore drill failed (exit $drc)"
 fi
 
+# R8: the HTML pages obey the same budget as the API. A throwaway instance with a budget
+# of 3 proves the mechanism without rate-limiting the gate or the reader.
+lim=$(KINDRED_BIN="${KINDRED_BIN:-/usr/local/bin/kindred-rs}" bash "$(dirname "$0")/limit-drill.sh" 2>&1)
+lrc=$?
+if [ "$lrc" -eq 0 ] && has "$lim" 'limit drill ok'; then
+  ok "R8: /works and /recommend are rate limited with Retry-After (drill on a budget of 3)"
+else
+  bad "R8 limit drill failed (exit $lrc): $(printf '%s' "$lim" | grep -c '^FAIL' ) failing assertion(s): $(printf '%s' "$lim" | grep '^FAIL' | head -2 | tr '\n' ' ')"
+fi
+
 # W7: load test with the rule stated in the script, not after the numbers.
 load=$(python3 "$(dirname "$0")/load-test.py" "$ORIGIN" 120 4 2>&1)
 lrc=$?
@@ -286,6 +296,12 @@ hasi "$hdr" 'x-kindred-mirror-version' && ok "R12: mirror version header on ever
 has "$hdr" 'content-security-policy' && ok "security headers present" || bad "security headers missing"
 home=$(body "$BASE/")
 has "$home" 'name="robots" content="noindex"' && ok "R13: pages are noindex (site-wide, which also blocks the SEO goals)" || bad "R13: no robots meta"
+# R8: both budgets are published, and a reader-facing page is not on the API's 120/h.
+lim=$(body "$BASE/api/v1/health")
+has "$lim" '"page_hour"' && has "$lim" '"api_hour"' \
+  && ok "R8: health publishes both the API and the page budgets" \
+  || bad "R8: health does not publish the page budget"
+
 mirror=$(body "$BASE/api/v1/mirror/status")
 has "$mirror" 'age_days' && ok "R10: /api/v1/mirror/status reports mirror age" || bad "R10: no age in mirror payload"
 

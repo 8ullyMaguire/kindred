@@ -100,6 +100,14 @@ async fn health(State(state): State<SharedState>) -> Response {
         // The search snapshot is a second corpus-derived artefact; a reader who asks
         // "is search working?" deserves the same answer shape as the mirror.
         "search": search_status(&state),
+        // R8: the two budgets the limiter enforces, so a client can plan instead of
+        // discovering the ceiling by hitting it, and the gate can assert both exist.
+        "limits": json!({
+            "api_hour": state.cfg.rate_hour,
+            "api_day": state.cfg.rate_day,
+            "page_hour": state.cfg.rate_page_hour,
+            "page_day": state.cfg.rate_page_day,
+        }),
         "mirror_reload": json!({
             "reloads": state.reloads.load(std::sync::atomic::Ordering::Relaxed),
             "last_ms": state.last_reload_ms.load(std::sync::atomic::Ordering::Relaxed),
@@ -623,7 +631,7 @@ async fn recommend_inner(
     Ok(Json(serde_json::to_value(resp).map_err(|e| AppError::Internal(e.to_string()))?).into_response())
 }
 
-fn client_key(headers: &axum::http::HeaderMap) -> String {
+pub(crate) fn client_key(headers: &axum::http::HeaderMap) -> String {
     headers
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())

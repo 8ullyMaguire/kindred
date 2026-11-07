@@ -25,6 +25,8 @@ fn setup(name: &str) -> Engine {
         mode: "full".into(),
         rate_hour: 100,
         rate_day: 1000,
+        rate_page_hour: 1200,
+        rate_page_day: 20000,
         max_results: 20,
         pool_cap: 100,
         evidence_limit: 400,

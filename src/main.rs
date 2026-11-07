@@ -329,7 +329,8 @@ fn main() -> anyhow::Result<()> {
         ready: AtomicBool::new(false),
         started: Instant::now(),
         version: build_rev(),
-        limiter: kindred_rs::RateLimiter::new(cfg.rate_hour, cfg.rate_day),
+        limiter: kindred_rs::RateLimiter::new(cfg.rate_hour, cfg.rate_day)
+            .with_page_limits(cfg.rate_page_hour, cfg.rate_page_day),
         state_db,
         catalog,
         assoc: Arc::new(kindred_rs::state::Assoc::new()),

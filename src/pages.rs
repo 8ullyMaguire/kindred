@@ -237,7 +237,11 @@ async fn work_page(
     State(state): State<SharedState>,
     Path(id): Path<i64>,
     Query(q): Query<HashMap<String, String>>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    if let Err(e) = page_allowed(&state, &headers) {
+        return error_page(&state, e);
+    }
     let algo = q.get("algo").map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
     let overrides = crate::tune::parse_overrides(q.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     let payload = blocking(state.clone(), move |s| {
@@ -272,6 +276,7 @@ async fn work_page(
                 ssr.push_str(&cards_to_ssr(items, ""));
             }
             boot["ssr"] = json!(true);
+            page_charge(&state, &headers);
             render(&state, &format!("{} — Kindred", card.title), &boot, &ssr)
         }
         Err(e) => error_page(&state, e),
@@ -294,7 +299,11 @@ fn page_meta(meta: &crate::model::RecMeta) -> serde_json::Value {
 async fn recommend_page(
     State(state): State<SharedState>,
     Query(q): Query<HashMap<String, String>>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    if let Err(e) = page_allowed(&state, &headers) {
+        return error_page(&state, e);
+    }
     let seed_raw = q.get("seed").cloned().unwrap_or_default();
     if seed_raw.trim().is_empty() {
         return render(
@@ -353,6 +362,7 @@ async fn recommend_page(
                 .as_array()
                 .map(|cards| cards_to_ssr(cards, "Recommended"))
                 .unwrap_or_default();
+            page_charge(&state, &headers);
             render(&state, "Recommendations — Kindred", &boot, &ssr)
         }
         Err(e) => error_page(&state, e),
@@ -465,6 +475,31 @@ async fn not_found_inner(state: &Arc<AppState>) -> Response {
     resp
 }
 
+/// A page-building surface's budget, checked before the pool is built.
+///
+/// R8: the limiter covered `/api/v1/recommend` and nothing else, while the HTML
+/// `/recommend` and `/works/{id}` build the same pools and are the pages a scraper
+/// would hammer. The 429 is a page, not JSON, because this is a browser surface —
+/// and it carries `Retry-After` like the API's does.
+fn page_allowed(state: &Arc<AppState>, headers: &axum::http::HeaderMap) -> AppResult<()> {
+    let key = crate::api::client_key(headers);
+    let limit = state.limiter.check_page(&key);
+    if limit.allowed {
+        Ok(())
+    } else {
+        Err(AppError::RateLimited(limit.retry_after))
+    }
+}
+
+/// Charge the client's page budget once an answer exists.
+///
+/// The check happens before the work and the charge after a successful answer, the same
+/// contract the API follows: a 404 seed must not eat a reader's budget, because it was
+/// not a page they got to read.
+fn page_charge(state: &Arc<AppState>, headers: &axum::http::HeaderMap) {
+    state.limiter.record_page(&crate::api::client_key(headers));
+}
+
 pub(crate) fn error_page(state: &Arc<AppState>, err: AppError) -> Response {
     let status = err.status();
     let mut resp = render(
@@ -478,6 +513,11 @@ pub(crate) fn error_page(state: &Arc<AppState>, err: AppError) -> Response {
         ),
     );
     *resp.status_mut() = status;
+    if let AppError::RateLimited(secs) = err {
+        if let Ok(v) = axum::http::HeaderValue::from_str(&secs.to_string()) {
+            resp.headers_mut().insert(axum::http::header::RETRY_AFTER, v);
+        }
+    }
     resp
 }
 

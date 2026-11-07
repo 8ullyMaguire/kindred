@@ -114,6 +114,8 @@ pub struct RateLimiter {
     inner: Mutex<std::collections::HashMap<String, Window>>,
     hour: u32,
     day: u32,
+    page_hour: u32,
+    page_day: u32,
 }
 
 struct Window {
@@ -134,7 +136,32 @@ impl RateLimiter {
             inner: Mutex::new(Default::default()),
             hour,
             day,
+            page_hour: 1200,
+            page_day: 20_000,
         }
+    }
+
+    /// A limiter whose HTML budget is explicit. One bucket, two budgets: the HTML
+    /// surfaces build the same pools as the API and therefore need the same ceiling —
+    /// they just need a much higher one, because a reader clicking through
+    /// recommendations is doing the thing the site is for.
+    pub fn with_page_limits(mut self, hour: u32, day: u32) -> Self {
+        self.page_hour = hour;
+        self.page_day = day;
+        self
+    }
+
+    /// The budget for `/recommend` and `/works/{id}`.
+    ///
+    /// Keyed under a `page:` prefix in the same map: two windows per client, one per
+    /// surface, so an API client exhausting 120/hour does not lock the reader out of
+    /// the HTML pages and vice versa.
+    pub fn check_page(&self, key: &str) -> Limit {
+        self.check_scoped(&format!("page:{key}"), self.page_hour, self.page_day)
+    }
+
+    pub fn record_page(&self, key: &str) {
+        self.record_scoped(&format!("page:{key}"), self.page_hour, self.page_day)
     }
 
     fn now() -> u64 {
@@ -167,19 +194,27 @@ impl RateLimiter {
     }
 
     pub fn check(&self, key: &str) -> Limit {
+        self.check_scoped(key, self.hour, self.day)
+    }
+
+    pub fn record(&self, key: &str) {
+        self.record_scoped(key, self.hour, self.day)
+    }
+
+    fn check_scoped(&self, key: &str, hour: u32, day: u32) -> Limit {
         let now = Self::now();
         let mut guard = match self.inner.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
         let w = Self::entry(&mut guard, key, now);
-        if w.hour_count >= self.hour {
+        if w.hour_count >= hour {
             return Limit {
                 allowed: false,
                 retry_after: 3600 - now.saturating_sub(w.hour_start),
             };
         }
-        if w.day_count >= self.day {
+        if w.day_count >= day {
             return Limit {
                 allowed: false,
                 retry_after: 86_400 - now.saturating_sub(w.day_start),
@@ -191,7 +226,7 @@ impl RateLimiter {
         }
     }
 
-    pub fn record(&self, key: &str) {
+    fn record_scoped(&self, key: &str, _hour: u32, _day: u32) {
         let now = Self::now();
         let mut guard = match self.inner.lock() {
             Ok(g) => g,

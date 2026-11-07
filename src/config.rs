@@ -8,6 +8,11 @@ pub struct Config {
     pub mode: String,
     pub rate_hour: u32,
     pub rate_day: u32,
+    /// The budget for the HTML surfaces that build pools (`/recommend`, `/works/{id}`).
+    /// Separate from the API budget on purpose: a reader clicking through twenty
+    /// recommendations is normal, and the API's 120/hour would stop them in six minutes.
+    pub rate_page_hour: u32,
+    pub rate_page_day: u32,
     pub max_results: u32,
     pub pool_cap: u32,
     pub evidence_limit: u32,
@@ -42,6 +47,8 @@ impl Config {
             mode: std::env::var("KINDRED_MODE").unwrap_or_else(|_| "full".into()),
             rate_hour: env_u32("KINDRED_RATE_HOUR", 120)?,
             rate_day: env_u32("KINDRED_RATE_DAY", 1200)?,
+            rate_page_hour: env_u32("KINDRED_PAGE_RATE_HOUR", 1200)?,
+            rate_page_day: env_u32("KINDRED_PAGE_RATE_DAY", 20000)?,
             max_results: env_u32("KINDRED_MAX_RESULTS", 50)?,
             pool_cap: env_u32("KINDRED_POOL_CAP", 1200)?,
             evidence_limit: env_u32("KINDRED_EVIDENCE_LIMIT", 4000)?,
@@ -136,6 +143,20 @@ impl Config {
             errors.push(format!(
                 "max_results ({}) > pool_cap ({}): a client could request more results than the pool holds",
                 self.max_results, self.pool_cap
+            ));
+        }
+        if self.rate_page_hour == 0 || self.rate_page_day == 0 {
+            return Err(anyhow::anyhow!(
+                "page rate limits must be > 0 (hour {}, day {})",
+                self.rate_page_hour,
+                self.rate_page_day
+            ));
+        }
+        if self.rate_page_day < self.rate_page_hour {
+            return Err(anyhow::anyhow!(
+                "page rate_day ({}) < rate_hour ({}): the daily window would expire before the hourly one",
+                self.rate_page_day,
+                self.rate_page_hour
             ));
         }
         if self.rate_hour == 0 || self.rate_day == 0 {
