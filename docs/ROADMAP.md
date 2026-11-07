@@ -154,6 +154,7 @@ work queue.
 | A9 | opposing works: same tags, disjoint readers | not started |
 | A10 | "more like this, less like that" (two-seed rank, negative weights) | not started |
 | — | a batch job must never hold a pooled connection | **done** — the build uses `with_dedicated`; holding one of two pool slots hung every request (`/author` returned 0 bytes with nothing logged) |
+| — | a batch job must not gate readiness | **done and measured** — building the matrix during startup put the service at 503 for **690 s** on a host running `llama-server` + `rustc`. Lazy build + inline sidecar load: restart is **16–22 s** under the same load (1.6 s idle), and the first `/neighbours` request serves real lifts instead of a "computing" notice |
 | A11 | co-occurrence is symmetric | **done** — `tag_edges()` unions both directions; the stored graph writes one, and the engine was reading half of it |
 | A12/A13 | head matrix at full scale, binary sidecar | **done** — 2,232-tag head (≥200 works), 1,312,494 non-zero pairs of 2,491,028 cells, dense triangle in `index-v1.json.head.bin` (10 MB), built in ONE pass over `work_tags`: 198 s and 230 s on a host running llama-server + rustc, i.e. ~3.5 min while contended. Verified against independent SQL for three pairs (Slow Burn × Slow Romance: matrix 592, SQL 592). |
 | B1 | an algorithm is a declarative spec | **exists** — `rerank.spec.json` |

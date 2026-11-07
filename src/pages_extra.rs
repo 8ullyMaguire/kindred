@@ -144,9 +144,12 @@ async fn neighbours_page(
         .unwrap_or(200)
         .clamp(20, 100_000);
     let tag_for_work = tag.clone();
-    // Kick the one-time matrix build before we take the blocking slot, so the
-    // triggering request returns at once instead of holding a worker for minutes.
-    ensure_assoc(&state);
+    // The sidecar is 10 MB and loads in milliseconds; only a MISSING matrix needs
+    // a build. Trying the cheap path first means the first visitor after a
+    // restart sees data instead of a "computing" notice that is not true.
+    if state.assoc.get().is_none() && !load_assoc_inline(&state) {
+        ensure_assoc(&state);
+    }
     let payload = blocking(state.clone(), move |s| {
         let index = s.index().ok_or(AppError::Warming)?;
         let mut boot = list_boot(
@@ -282,6 +285,24 @@ async fn neighbours_page(
             render(&state, "Tag neighbours — Kindred", &boot, &ssr)
         }
         Err(e) => error_page(&state, e),
+    }
+}
+
+/// Load the sidecar in-line (10 MB, milliseconds). Returns false when it is
+/// missing or stale, which is the only case that justifies a wait.
+fn load_assoc_inline(state: &Arc<AppState>) -> bool {
+    let Some(index) = state.index() else {
+        return false;
+    };
+    let head = index.head_tags(crate::assoc::HEAD_MIN_SUPPORT);
+    let (len, works, max_id) = (index.corpus_len, index.corpus_works, index.corpus_max_id);
+    match crate::assoc::load(&state.cfg.cache_file, &head, len, works, max_id) {
+        Ok(Some(m)) => {
+            tracing::info!(tags = m.head.len(), "association matrix loaded from sidecar");
+            state.assoc.set(m);
+            true
+        }
+        _ => false,
     }
 }
 
