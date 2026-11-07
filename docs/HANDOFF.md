@@ -106,3 +106,21 @@ deploy/nginx-kindling-public-8009.conf, stop and disable kindred.service, move
 record it in ROADMAP.md. Do not archive before the carve-out is empty — a 502 on
 /arena is worse than a second repo on disk.
 ```
+
+## 2026-11-07 — W1–W7 session (algorithms, evaluation, and one honest refusal)
+
+State: **cut over, archived, and now measured**. Twelve commits on top of the archive.
+
+| W | what shipped | the number that proves it |
+| --- | --- | --- |
+| W1 | opposition only within a tag kind; every repel row states its kind; `verdict_of` has six unit tests | gate asserts `same kind (freeforms)` and `Different kind of tag`; BTS-vs-Batman is now "a different shelf" |
+| W2 | NPMI, G², Dirichlet-shrunk lift, `under-powered` when expected < 5 | slow burn × slow romance keeps `lift 5.69× · NPMI 0.33`; a 1-together pair reads `0.02× → shrunken 0.84×` |
+| W3 | eight named algorithms, `?algo=`, `&w.` overrides, pool cache, spec v2 | first algorithm 403 ms, every later one **3–4 ms**; `parity ok: 50 pools, 48 algorithm cases, spec version 2` |
+| W4 | `/disagree`, and `kindred promote` refusing on a sample | 5 readers → `difference -0.0400  95% CI [-0.1200, +0.0000]`, exit 1 |
+| W5 | `kindred eval --dump-users`, paired bootstrap, runs as files, `/eval` lists them | interval printed, NO VERDICT below 30 readers, `/eval` shows `run-… · canon vs full` |
+| W6 | Glicko-2 ported and pinned to Glickman's example — **writes refused** | parity `max |dmu| 85.007178 · max |dphi| 49.138744`, and one comparison cannot reach `phi 222.57` (floor 247.19) |
+| W7 | backup drill, load test, pool property tests | drill hashes match; load `p50 8 ms / p95 324 ms / p99 438 ms`, 200×200; 40 random profiles keep the pool contract |
+
+Next highest-value row: **W6's `--reset` re-rate** (see DECISIONS.md) — it is the only
+path to the nine writer pages that does not require emulating a bug, and it needs a
+product decision because it changes 15 displayed ratings.

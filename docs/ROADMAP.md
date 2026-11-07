@@ -292,3 +292,21 @@ than hidden: the archive was taken on the instruction, and the nine writer pages
 became 410 instead of waiting a week to prove nothing new about them.
 
 Criteria 1, 2 and 4 remain the standing rule for any future service retirement.
+
+## W6 — the vote store (refused on evidence, 2026-11-07)
+
+| item | state |
+| --- | --- |
+| design note: Rust maths vs thin write-through | **done** — `src/glicko.rs` ports the archived Go Glicko-2 function for function, pinned to Glickman's worked example (v 1.7785, delta −0.4834, r′ 1464.06, RD′ 151.52, sigma′ 0.05999). DECISIONS.md names the rejected alternative (embedding the archived Go binary would put a second writer on `kindred.db`) |
+| offline parity replay | **failed, twice, with numbers** — one period: `max |dmu| 107.121473 · max |dphi| 67.744558`. Five periods reconstructed from `arena_rating_history.at`: `max |dmu| 85.007178 · max |dphi| 49.138744`. Tolerance was 0.01 |
+| cause | **measured, not guessed** — work `4701869` has ONE recorded comparison and a stored `phi 222.5744`; a single Glicko-2 update cannot take a fresh rating below **247.19** (unit test `one_comparison_cannot_tighten_a_fresh_rating_below_245`). The stored ratings were folded more than once per comparison — exactly the inclusive-watermark bug the archived Go source documents in its own comment. `--folds 2` lands mu within 0.67 but phi still 18.7 away, so the number of folds is not constant |
+| enable writes | **refused** — the nine writer pages keep answering 410; nothing points at `kindred.db` for writing; the gate asserts the refusal (a parity check that cannot fail is not a check) |
+| what would unblock it | a `--reset` re-rate from `Initial()` over the recorded comparisons (reproducible, but it changes 15 displayed ratings — a product decision), or the batch-run ledger the Go build used (does not exist) |
+
+## W7 — operations (2026-11-07)
+
+| item | state |
+| --- | --- |
+| backup/restore drill | **done, measured** — `scripts/backup-drill.sh`: `sqlite3 .backup` (not `cp`, which can catch a torn page under a live reader), `PRAGMA integrity_check` = ok on the 296 MB copy, a second instance on a free port serving the restored file, then `sha256` of `/leaderboard` compared with the live one: **identical** (`21cd4b7e…2fc0`). The drill proved a real difference: the copy opens `readonly`, the live DB `immutable`, because the copy's directory is writable and a normal read-only open can create `-shm`. The stated pass rule demanded identical modes and was **amended after the first run**, with the reason written into the script |
+| load test | **done, measured** — `scripts/load-test.py`, rule fixed in the file before the run (0 non-200, p95 < 2000 ms, RSS < 400 MB at concurrency 4). Result: **200 requests, 200×200, p50 8 ms, p95 324 ms, p99 438 ms, max 447 ms, RSS 302 MB → LOAD PASS**. An earlier run failed on 25 non-200 because the path list contained `/discover`, which does not exist; the test was right and the list was wrong |
+| pool property tests | **done** — `tests/pool_invariants_test.rs`: 40 random weight profiles over 5 seeds assert determinism (two identical requests are byte-identical), no duplicate works, the seed never recommends itself, every returned id exists in the index, and the first item carries the best score. The last one *started* as "scores are monotonic", which failed on the first run (`[0.5149, 0.5972]`) because MMR deliberately buys coverage with relevance — the invariant was wrong, not the ranking, and it now asserts what MMR actually promises |

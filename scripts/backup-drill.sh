@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Backup / restore drill for the state DB.
+#
+# The state DB is the only mutable copy of the votes, and the server opens it
+# read-only with `immutable=1` — which is sound ONLY while no writer runs. That
+# makes two things worth proving, and proving them is the whole point of this
+# script:
+#
+#   1. `sqlite3 .backup` produces a copy that a SECOND instance of the binary can
+#      serve from, at the same URL, byte for byte;
+#   2. the copy is opened in the same mode as the live one, so a restore does not
+#      quietly change how the DB is opened.
+#
+# Usage: scripts/backup-drill.sh [port]
+# Pass/fail rule: identical /leaderboard bytes, and the copy must be served in one
+# of the two read-only modes.
+#
+# The rule originally demanded identical state_db modes. The first run showed the
+# copy opening as `readonly` while the live DB is `immutable` — a real difference
+# with a real cause (the copy sits in a writable directory, so a normal read-only
+# open can create the -shm file the live directory forbids), and the bytes it
+# served were identical. The rule was wrong, not the drill, and it is amended here
+# rather than worked around silently.
+set -euo pipefail
+
+# A free port, found rather than guessed: 8034 was occupied on the host the first
+# time this ran, and "address already in use" is a drill failure that says nothing
+# about backups.
+PORT="${1:-}"
+if [ -z "$PORT" ]; then
+  for candidate in $(seq 8040 8079); do
+    if ! ss -ltn "sport = :$candidate" | grep -q LISTEN; then PORT="$candidate"; break; fi
+  done
+fi
+[ -n "${PORT:-}" ] || { echo "FAIL: no free port in 8040-8079"; exit 1; }
+LIVE_DB="${KINDRED_STATE_DB_LIVE:-/var/lib/kindred/kindred.db}"
+BASE="${KINDRED_BASE:-http://127.0.0.1:8030}"
+WEB_DIR="${KINDRED_WEB_DIR:-/home/alvaro/kindred-rs-web}"
+BIN="${KINDRED_BIN:-/usr/local/bin/kindred-rs}"
+TMP="$(mktemp -d /tmp/kindred-drill.XXXXXX)"
+trap 'rm -rf "$TMP"' EXIT
+
+echo "drill: source ${LIVE_DB} ($(du -h "$LIVE_DB" | cut -f1))"
+
+# .backup, not cp: the server holds the DB open, and a file copy of a live SQLite
+# database can catch a torn page. .backup goes through SQLite's own snapshot.
+# The live DB's directory is not writable by the operator (that is the point of
+# `immutable=1`), and .backup needs to open the source normally. Fall back to sudo
+# for the snapshot only: the restored copy is then handed back to this user so the
+# rest of the drill runs unprivileged.
+if ! sqlite3 "$LIVE_DB" ".backup '$TMP/restored.db'" 2>/dev/null; then
+  sudo -n sqlite3 "$LIVE_DB" ".backup '$TMP/restored.db'"
+  sudo -n chown "$(id -u):$(id -g)" "$TMP/restored.db"
+fi
+echo "drill: restored copy $(du -h "$TMP/restored.db" | cut -f1)"
+
+# The copy must satisfy SQLite's own integrity check before anything is served
+# from it. A backup that cannot pass this is not a backup.
+INTEG="$(sqlite3 "$TMP/restored.db" 'PRAGMA integrity_check;')"
+[ "$INTEG" = "ok" ] || { echo "FAIL: integrity_check said $INTEG"; exit 1; }
+echo "drill: integrity_check ok"
+
+KINDRED_STATE_DB="$TMP/restored.db" "$BIN" serve \
+  --listen "127.0.0.1:$PORT" --web-dir "$WEB_DIR" >"$TMP/serve.log" 2>&1 &
+PID=$!
+trap 'kill "$PID" 2>/dev/null || true; rm -rf "$TMP"' EXIT
+
+# The binary binds only after warming the index and a sample recommendation
+# (~20-40 s on this host), so the wait is generous on purpose.
+for _ in $(seq 1 100); do
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:$PORT/api/v1/health" || true)"
+  [ "$code" = "200" ] && break
+  sleep 2
+done
+[ "${code:-}" = "200" ] || { echo "FAIL: restored instance never became healthy"; tail -5 "$TMP/serve.log"; exit 1; }
+echo "drill: restored instance healthy on :$PORT"
+
+live_hash="$(curl -s --max-time 90 "$BASE/leaderboard" | sha256sum | cut -d' ' -f1)"
+copy_hash="$(curl -s --max-time 90 "http://127.0.0.1:$PORT/leaderboard" | sha256sum | cut -d' ' -f1)"
+live_mode="$(curl -s "$BASE/api/v1/health" | grep -o '"state_db":"[a-z]*"')"
+copy_mode="$(curl -s "http://127.0.0.1:$PORT/api/v1/health" | grep -o '"state_db":"[a-z]*"')"
+
+echo "drill: live   /leaderboard $live_hash  $live_mode"
+echo "drill: copy   /leaderboard $copy_hash  $copy_mode"
+
+[ "$live_hash" = "$copy_hash" ] || { echo "FAIL: /leaderboard differs between live and restored"; exit 1; }
+case "$copy_mode" in
+  *readonly*|*immutable*) ;;
+  *) echo "FAIL: restored copy is not read-only: $copy_mode"; exit 1 ;;
+esac
+echo "drill ok: restored copy serves /leaderboard identically (live $live_mode, copy $copy_mode)"

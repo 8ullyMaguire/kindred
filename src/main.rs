@@ -182,6 +182,50 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("serve");
 
+    if cmd == "arena-parity" {
+        // W6's hard gate: replay the recorded comparisons and refuse to go further
+        // if the ratings do not reproduce. Takes an explicit DB path because this
+        // must be a COPY, never the live file.
+        let db = flag_value(&args, "--db")
+            .ok_or_else(|| anyhow::anyhow!("arena-parity needs --db <path to a state DB copy>"))?;
+        let tol = flag_value(&args, "--tol")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.01);
+        let path = std::path::PathBuf::from(db);
+        let folds: usize = flag_value(&args, "--folds")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1);
+        let p = kindred_rs::arena_replay::compare_with(&path, tol, folds)?;
+        println!(
+            "arena parity: {} works compared · max |dmu| {:.6} · max |dphi| {:.6} (tolerance {tol})",
+            p.compared, p.max_dmu, p.max_dphi
+        );
+        if !p.replay_only.is_empty() {
+            println!("  replayed but not stored: {:?}", p.replay_only);
+        }
+        if !p.stored_only.is_empty() {
+            println!("  stored but not replayed: {:?}", p.stored_only);
+        }
+        for d in &p.rows {
+            println!(
+                "  {:>9}  mu {:>10.4} vs {:>10.4} ({:+.4})   phi {:>8.3} vs {:>8.3} ({:+.3})",
+                d.work,
+                d.mu_new,
+                d.mu_stored,
+                d.mu_new - d.mu_stored,
+                d.phi_new,
+                d.phi_stored,
+                d.phi_new - d.phi_stored
+            );
+        }
+        if p.passes(tol) {
+            println!("PARITY OK — the Rust maths reproduces every stored rating within {tol}");
+        } else {
+            println!("PARITY FAILED — do not enable writes");
+        }
+        std::process::exit(if p.passes(tol) { 0 } else { 1 });
+    }
+
     if cmd == "eval" || cmd == "promote" {
         // `promote` is `eval` with the decision as the exit code; both print the
         // interval, because a promotion without one is a coin toss with a changelog.

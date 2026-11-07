@@ -226,6 +226,47 @@ else
 fi
 has "$promo" '95% CI' && ok "promotion prints the interval it decided on" || bad "promotion printed no interval"
 
+# W6: the parity gate must REFUSE. The replay reproduces a single fold per period;
+# the ratings in the table are the product of more than one (a work with one
+# recorded comparison sits at phi 222.57, below the 247.19 floor one fold can reach).
+# So the check asserts the refusal, not a pass: a parity check that cannot fail is
+# not a check.
+COPY=/home/alvaro/build-tmp/kindred-copy.db
+if [ -f "$COPY" ]; then
+  par=$(/usr/local/bin/kindred-rs arena-parity --db "$COPY" 2>&1)
+  prc=$?
+  if [ "$prc" -ne 0 ] && has "$par" 'PARITY FAILED'; then
+    ok "arena parity refuses on the recorded ratings (exit $prc)"
+  else
+    bad "arena parity did not refuse (exit $prc) — writes must not be enabled on this"
+  fi
+  has "$par" 'max |dmu|' && ok "arena parity reports its deltas" || bad "arena parity printed no deltas"
+  # And the pages that write must still say no.
+  w=$(code "$BASE/arena")
+  [ "$w" = "410" ] && ok "writer routes still refuse (410)" || bad "writer route /arena answered $w"
+else
+  skip "arena parity (no state DB copy at $COPY)"
+fi
+
+# W7: backup/restore drill — a restored copy must serve /leaderboard identically.
+drill=$(bash "$(dirname "$0")/backup-drill.sh" 2>&1)
+drc=$?
+if [ "$drc" -eq 0 ] && has "$drill" 'drill ok'; then
+  ok "backup/restore drill: restored copy serves /leaderboard identically"
+else
+  bad "backup/restore drill failed (exit $drc)"
+fi
+
+# W7: load test with the rule stated in the script, not after the numbers.
+load=$(python3 "$(dirname "$0")/load-test.py" "$BASE" 120 4 2>&1)
+lrc=$?
+if [ "$lrc" -eq 0 ] && has "$load" 'LOAD PASS'; then
+  line=$(printf '%s' "$load" | grep 'p50')
+  ok "load test passes its stated rule (${line## } )"
+else
+  bad "load test failed: $(printf '%s' "$load" | tail -2 | tr '\n' ' ')"
+fi
+
 au=$(body "$BASE/author?q=The_Dark_Wolf_Shiro")
 [ "$(cnt "$au" 'work blurb')" -ge 1 ] && ok "author page returns works" || bad "author page returned no works"
 

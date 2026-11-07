@@ -1,4 +1,5 @@
 pub mod api;
+pub mod arena_replay;
 pub mod assoc;
 pub mod assoc_stats;
 pub mod assets;
@@ -8,6 +9,7 @@ pub mod corpus;
 pub mod engine;
 pub mod error;
 pub mod eval;
+pub mod glicko;
 pub mod index;
 pub mod mmr;
 pub mod model;

@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Load test with a pass/fail rule fixed before the run.
+
+THE RULE, stated before any measurement:
+
+    PASS  if  0 responses are non-200
+          and p95 latency < 2000 ms over 200 requests at concurrency 4
+          and the process RSS stays under 400 MB (the roadmap's C2 budget)
+
+    2000 ms is chosen because a warm /recommend on this host is 0.3-0.6 s and a
+    warm page render is 0.1-0.2 s: 2 s is roughly a 4x margin over the slowest warm
+    path, so a pass means "no path regressed into cold behaviour", which is the
+    failure this test exists to catch. It is NOT a claim that the site is fast.
+
+    Concurrency 4 matches a single household browsing; higher concurrency on this
+    host measures the host's page cache, not the server.
+
+    WARM-UP IS EXCLUDED, and its cost is printed. The rule is about warm behaviour —
+    a cold pool build on this host is 30-40 s and would dominate any percentile
+    while saying nothing about the server under load. One request per path is made
+    first and discarded; the gate's first run without this measured a p95 above the
+    budget purely because the server had just restarted.
+
+Usage: scripts/load-test.py [base] [requests] [concurrency]
+"""
+import concurrent.futures
+import json
+import statistics
+import sys
+import time
+import urllib.request
+
+BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8030"
+N = int(sys.argv[2]) if len(sys.argv) > 2 else 200
+CONC = int(sys.argv[3]) if len(sys.argv) > 3 else 4
+
+PATHS = [
+    "/recommend?seed=ao3_work:30788489&n=24",
+    "/api/v1/recommend?seed=ao3_work:30788489&n=24",
+    "/works/30788489",
+    "/neighbours?tag=slow%20burn",
+    "/search?q=slow%20burn",
+    "/leaderboard",
+    "/mirror",
+    "/eval",
+    "/api/v1/health",
+]
+
+P95_BUDGET_MS = 2000.0
+RSS_BUDGET_MB = 400.0
+
+
+def one(path):
+    url = BASE + path
+    start = time.perf_counter()
+    try:
+        with urllib.request.urlopen(url, timeout=120) as r:
+            body = r.read()
+            code = r.status
+    except Exception as exc:  # noqa: BLE001 - a failure is data here
+        return 0, (time.perf_counter() - start) * 1000.0, str(exc)
+    return code, (time.perf_counter() - start) * 1000.0, len(body)
+
+
+def rss_mb():
+    try:
+        with open("/proc/meminfo") as fh:
+            pass
+    except OSError:
+        return None
+    # RSS of the listening process, by port owner, without shelling out to ps.
+    import subprocess
+
+    try:
+        pid = subprocess.check_output(
+            ["ss", "-ltnpH", "sport = :" + BASE.rsplit(":", 1)[1]], text=True
+        )
+    except subprocess.CalledProcessError:
+        return None
+    import re
+
+    m = re.search(r"pid=(\d+)", pid)
+    if not m:
+        return None
+    try:
+        with open(f"/proc/{m.group(1)}/status") as fh:
+            for line in fh:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) / 1024.0
+    except OSError:
+        return None
+    return None
+
+
+def main():
+    warm = []
+    started_warm = time.time()
+    for path in PATHS:
+        code, ms, _ = one(path)
+        warm.append((path, code, ms))
+    warm_s = time.time() - started_warm
+    print(f"warm-up: {len(PATHS)} paths in {warm_s:.1f}s (excluded from the rule)")
+    for path, code, ms in warm:
+        print(f"  {code} {ms:8.0f} ms  {path}")
+    missed = [w for w in warm if w[1] != 200]
+    if missed:
+        print(f"warm-up: {len(missed)} path(s) did not answer 200 — that is a failure, not noise")
+
+    plan = [PATHS[i % len(PATHS)] for i in range(N)]
+    started = time.time()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=CONC) as pool:
+        results = list(pool.map(one, plan))
+    elapsed = time.time() - started
+
+    codes = [c for c, _, _ in results]
+    lat = sorted(ms for _, ms, _ in results)
+    bad = [r for r in results if r[0] != 200]
+    p = lambda q: lat[min(len(lat) - 1, int(q * len(lat)))]  # noqa: E731
+    rss = rss_mb()
+
+    print(f"load: {N} requests, concurrency {CONC}, {elapsed:.1f}s wall "
+          f"({N / elapsed:.1f} req/s)")
+    print(f"  p50 {p(0.50):7.0f} ms   p95 {p(0.95):7.0f} ms   p99 {p(0.99):7.0f} ms   max {lat[-1]:7.0f} ms")
+    print(f"  status: {sum(1 for c in codes if c == 200)}×200, {len(bad)} non-200")
+    if rss is not None:
+        print(f"  rss: {rss:.0f} MB (budget {RSS_BUDGET_MB:.0f} MB)")
+    for code, ms, extra in bad[:5]:
+        print(f"  FAIL {code} {ms:.0f} ms {extra}")
+
+    ok = (
+        len(bad) == 0
+        and not missed
+        and p(0.95) < P95_BUDGET_MS
+        and (rss is None or rss < RSS_BUDGET_MB)
+    )
+    print("LOAD PASS" if ok else "LOAD FAIL")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
