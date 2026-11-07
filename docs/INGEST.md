@@ -9,8 +9,16 @@ kindred-ingest --db … --tag "slow burn" --pages 3
 kindred-ingest --db … --ids 30788489,10057010 --dry-run
 ```
 
-Exit codes are the contract the timer depends on: `0` everything fetched was applied,
-`1` something failed (and `--status` says what), `2` refused to start.
+Exit codes are the contract the timer depends on — measured:
+
+```
+missing --db path      → 1   "mirror not found: …"
+no --tag/--ids         → 2   usage
+fetch refused (418)    → 1   "0 works applied, 1 failed"
+```
+
+`0` everything fetched was applied · `1` something failed, including a missing mirror
+(and `--status` says what) · `2` refused to start on its arguments.
 
 ## It is a separate binary, on purpose
 
