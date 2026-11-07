@@ -70,6 +70,7 @@ fn main() -> anyhow::Result<()> {
         limiter: kindred_rs::RateLimiter::new(cfg.rate_hour, cfg.rate_day),
         state_db,
         catalog,
+        assoc: Arc::new(kindred_rs::state::Assoc::new()),
         cfg: cfg.clone(),
     });
 

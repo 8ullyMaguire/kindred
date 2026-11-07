@@ -135,6 +135,44 @@ item (#8) is P2 rather than optional on this host.
   grep exits at the first match, the writer gets SIGPIPE, and `pipefail` turns a
   successful match into exit 141. `gate.sh` matches with `case` instead.
 
+## P2 — signed association, and algorithms you can pick
+
+From `~/secondbrain/10-Projects/kindred/BRAINSTORM-2026-11-08-association-and-algorithms.md`.
+That document carries the measurements this table rests on; this table is the
+work queue.
+
+| # | idea | status |
+|---|---|---|
+| A1 | lift = observed ÷ expected, not raw counts | **done** — `/neighbours` shows lift, co-count and expected |
+| A2 | the page states its basis | **done** — "counted over all 116,433 works" |
+| A3 | NPMI + Dirichlet shrinkage for rare pairs | not started |
+| A4 | G² alongside PMI when expected < 5 | not started |
+| A5 | opposition within a tag type (warning vs warning, fandom vs fandom) | **open, and it matters** — the repel list currently mixes a BTS tag with a Batman tag and calls it taste |
+| A6 | `/neighbours?mode=repel` | **done** |
+| A7 | opposing fandoms (tag proxy now, reader overlap later) | not started |
+| A8 | opposing authors — measure the 95th percentile of shared readers FIRST | not started; may die on sparsity (6,262 readers, 29 bookmarks each) |
+| A9 | opposing works: same tags, disjoint readers | not started |
+| A10 | "more like this, less like that" (two-seed rank, negative weights) | not started |
+| — | a batch job must never hold a pooled connection | **done** — the build uses `with_dedicated`; holding one of two pool slots hung every request (`/author` returned 0 bytes with nothing logged) |
+| A11 | co-occurrence is symmetric | **done** — `tag_edges()` unions both directions; the stored graph writes one, and the engine was reading half of it |
+| A12/A13 | head matrix at full scale, binary sidecar | **done** — 2,232-tag head (≥200 works), 1,312,494 non-zero pairs of 2,491,028 cells, dense triangle in `index-v1.json.head.bin` (10 MB), built in ONE pass over `work_tags`: 198 s and 230 s on a host running llama-server + rustc, i.e. ~3.5 min while contended. Verified against independent SQL for three pairs (Slow Burn × Slow Romance: matrix 592, SQL 592). |
+| B1 | an algorithm is a declarative spec | **exists** — `rerank.spec.json` |
+| B2 | named algorithms by objective (Together, Apart, Shelf, Fresh, Deep cut, Overlap, Canon, Serendipity) | not started |
+| B3 | the choice lives in the URL | not started |
+| B4 | live tasting | **partly** — the tune panel re-ranks in the browser, parity-gated |
+| B5 | per-surface default, remembered locally | not started |
+| B6 | auto-promotion by bandit, floor n ≥ 30, CI must exclude the incumbent | not started |
+| B7 | promotion is an eval question first (holdout, CI) | **partly** — `/eval` reads the Go build's runs |
+| B8 | arena asks about the pair the algorithm is least sure of | not started (15 ratings, 201 comparisons cannot promote anything) |
+| B9 | many algorithms = many weight passes over one pool | design note |
+| B10 | cache the pool, not the ranking | not started |
+| B11 | show where two algorithms disagree | not started |
+| B12 | each algorithm carries a measured budget and a kill switch | not started |
+| C1 | matrix in a binary sidecar, not JSON | **done** |
+| C2 | keep total RSS under ~400 MB | holding: 147–216 MB before the matrix, ~+10 MB after |
+| C3 | batch cost of the head matrix | **measured**: 198 s / 230 s contended, 1.3M pair increments. Lazy: it runs on the first `/neighbours` request, never during startup |
+| C4 | reader-overlap statistics are sparse | measured: 180,697 links; do not build an author×author matrix |
+
 ## Cutover — 2026-11-07
 
 The Cloudflare route never changed: it points at nginx's **8009**, and 8009 is

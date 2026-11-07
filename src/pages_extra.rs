@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
@@ -135,47 +136,141 @@ async fn neighbours_page(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let tag = q.get("tag").cloned().unwrap_or_default();
-    let n: u32 = q.get("n").and_then(|v| v.parse().ok()).unwrap_or(50).clamp(1, 200);
+    let repel = matches!(q.get("mode").map(|m| m.as_str()), Some("repel") | Some("apart"));
+    let n: usize = q.get("n").and_then(|v| v.parse().ok()).unwrap_or(40).clamp(5, 200);
+    let min_support: u32 = q
+        .get("min")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(200)
+        .clamp(20, 100_000);
     let tag_for_work = tag.clone();
+    // Kick the one-time matrix build before we take the blocking slot, so the
+    // triggering request returns at once instead of holding a worker for minutes.
+    ensure_assoc(&state);
     let payload = blocking(state.clone(), move |s| {
         let index = s.index().ok_or(AppError::Warming)?;
         let mut boot = list_boot(
             "neighbours",
             "Tag neighbours",
-            "Tags that keep company. PMI is how much more often two tags share a work \
-             than chance would predict; the raw count is how many works that is.",
+            "Lift is how many times more often two tags share a work than chance \
+             would produce: 2.0 is twice as often, 0.1 is a tenth. Sorted by the \
+             statistic, never by the raw count — a raw count mostly measures how \
+             popular both tags are.",
         );
         boot["query"] = json!(tag_for_work);
+        boot["seed_mode"] = json!(if repel { "repel" } else { "together" });
         if tag_for_work.trim().is_empty() {
             boot["note"] = json!("Name a tag to see what it keeps company with.");
             return Ok(boot);
         }
-        let Some((tag_id, name)) = s.corpus.tag_by_name(&tag_for_work.trim())? else {
+        let Some((tag_id, name)) = s.corpus.tag_by_name(tag_for_work.trim())? else {
             boot["note"] = json!(format!("No tag named “{}” is in this mirror.", tag_for_work.trim()));
             return Ok(boot);
         };
-        let total_a = s.corpus.tag_support(tag_id)?.max(1);
-        let rows = s.corpus.cooccurrence(tag_id, n)?;
-        let mut block_rows: Vec<Value> = Vec::with_capacity(rows.len());
-        for (other, co) in rows {
-            let Some(other_name) = index.tag_name(other) else { continue };
-            let b = s.corpus.tag_support(other)?.max(1);
-            // PMI over works: log( (co * N) / (a * b) ). Positive means the pair
-            // appears together more than independent tagging would produce.
-            let pmi = ((co as f64 * index.total_works as f64)
-                / (total_a as f64 * b as f64))
-                .ln();
-            block_rows.push(json!({
-                "label": display_tag_name(other_name),
-                "href": format!("/tags/{other}"),
-                "note": format!("{co} works together · PMI {pmi:.2} · {b} works carry it"),
-                "value": pmi,
-            }));
+
+        let n_works = index.total_works as f64;
+        let a = index.df(tag_id) as f64;
+        if a <= 0.0 {
+            boot["note"] = json!("This tag carries no works.");
+            return Ok(boot);
         }
-        boot["title"] = json!(format!("Tags near {name}"));
-        boot["blocks"] = json!([{ "heading": format!("Co-occurring with {name} ({total_a} works)"), "rows": block_rows }]);
-        if block_rows.is_empty() {
-            boot["note"] = json!("No co-occurrence edges were recorded for this tag.");
+
+        // Candidates: the head (tags with ≥200 works), counted over the whole
+        // mirror by the prebuilt matrix. No SQL on the request path.
+        let Some(matrix) = s.assoc.get() else {
+            boot["title"] = json!(format!("Tags near {name}"));
+            boot["note"] = json!(
+                "The association matrix is being computed for the first time on this \
+                 mirror. It is one pass over every tag assignment (a few minutes on a \
+                 loaded host, seconds on an idle one); reload this page shortly."
+            );
+            boot["meta"] = json!({ "computing": true, "seed_support": a as u32 });
+            return Ok(boot);
+        };
+
+        let mut scored: Vec<(f64, u32, u32, f64)> = Vec::new();
+        for (other, support) in &matrix.head {
+            if *other == tag_id || *support < min_support {
+                continue;
+            }
+            let b = *support as f64;
+            let expected = a * b / n_works;
+            if expected < 1.0 {
+                // Less than one shared work expected: the ratio would be noise.
+                continue;
+            }
+            let co = matrix.co(tag_id, *other) as f64;
+            scored.push((co / expected, co as u32, *other, expected));
+        }
+        if repel {
+            // Zeros first, and among them the ones with the biggest expectation:
+            // "popular, and never with this" is the claim worth showing.
+            scored.sort_by(|x, y| {
+                x.0.partial_cmp(&y.0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(
+                        y.3.partial_cmp(&x.3)
+                            .unwrap_or(std::cmp::Ordering::Equal),
+                    )
+            });
+        } else {
+            scored.sort_by(|x, y| {
+                y.0.partial_cmp(&x.0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(
+                        y.3.partial_cmp(&x.3)
+                            .unwrap_or(std::cmp::Ordering::Equal),
+                    )
+            });
+        }
+        scored.truncate(n);
+
+        let rows: Vec<Value> = scored
+            .iter()
+            .filter_map(|(lift, co, other, expected)| {
+                let tag_name = index.tag_name(*other)?;
+                Some(json!({
+                    "label": display_tag_name(tag_name),
+                    "href": format!("/tags/{other}"),
+                    "note": format!(
+                        "lift {lift:.2}× · {co} together · {expected:.1} expected"
+                    ),
+                    "value": lift,
+                }))
+            })
+            .collect();
+
+        let heading = if repel {
+            format!("Rarely seen with {name}")
+        } else {
+            format!("Together with {name}")
+        };
+        boot["title"] = json!(if repel {
+            format!("Tags that avoid {name}")
+        } else {
+            format!("Tags near {name}")
+        });
+        boot["blocks"] = json!([{ "heading": heading, "rows": rows }]);
+        boot["meta"] = json!({
+            "seed_support": a as u32,
+            "mirror_works": index.total_works,
+            "min_support": min_support,
+            "basis": "full mirror",
+            "matrix_tags": matrix.head.len(),
+            "matrix_built": matrix.built_at,
+        });
+        boot["note"] = json!(format!(
+            "Counted over all {} works. Tags with fewer than {min_support} works are \
+             excluded: with under one expected shared work the ratio is noise, not taste. \
+             A zero-lift row is a real absence in this mirror, not a sampling gap — but \
+             read it as “different shelf”, not “opposite taste”: cross-fandom pairs \
+             dominate the bottom of the list.",
+            index.total_works
+        ));
+        if rows_empty(&boot) {
+            boot["note"] = json!(format!(
+                "Nothing above {min_support} works has a meaningful expected overlap with this tag."
+            ));
         }
         Ok(boot)
     })
@@ -188,6 +283,53 @@ async fn neighbours_page(
         }
         Err(e) => error_page(&state, e),
     }
+}
+
+/// Start the one-time association build if nobody has. Runs on a plain thread:
+/// the request that triggers it returns immediately with an explanation rather
+/// than holding a connection for minutes.
+fn ensure_assoc(state: &Arc<AppState>) {
+    if state.assoc.get().is_some() || !state.assoc.try_start_build() {
+        return;
+    }
+    let state = state.clone();
+    std::thread::spawn(move || {
+        let Some(index) = state.index() else {
+            state.assoc.end_build();
+            return;
+        };
+        let head = index.head_tags(crate::assoc::HEAD_MIN_SUPPORT);
+        let (len, works, max_id) = (index.corpus_len, index.corpus_works, index.corpus_max_id);
+        let loaded = crate::assoc::load(&state.cfg.cache_file, &head, len, works, max_id)
+            .ok()
+            .flatten();
+        let built = match loaded {
+            Some(m) => {
+                tracing::info!(tags = m.head.len(), "association matrix loaded from sidecar");
+                Some(m)
+            }
+            None => match crate::assoc::build(&state.corpus, &state.cfg.cache_file, head, len, works, max_id) {
+                Ok(m) => Some(m),
+                Err(e) => {
+                    tracing::warn!(error = %e, "association build failed");
+                    None
+                }
+            },
+        };
+        match built {
+            Some(m) => state.assoc.set(m),
+            None => state.assoc.end_build(),
+        }
+    });
+}
+
+fn rows_empty(boot: &Value) -> bool {
+    boot["blocks"]
+        .as_array()
+        .and_then(|b| b.first())
+        .and_then(|b| b["rows"].as_array())
+        .map(|r| r.is_empty())
+        .unwrap_or(true)
 }
 
 // ------------------------------------------------------------------ underrated
@@ -304,7 +446,7 @@ async fn surprise_page(
     .await;
 
     match payload {
-        Ok((boot, Some(id))) if go => Redirect::temporary(&format!("/recommend?seed=ao3_work:{id}"))
+        Ok((_, Some(id))) if go => Redirect::temporary(&format!("/recommend?seed=ao3_work:{id}"))
             .into_response(),
         Ok((boot, _)) => {
             let ssr = boot["cards"]
@@ -395,25 +537,30 @@ async fn author_page(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let name = q.get("q").cloned().unwrap_or_default();
-    let n: u32 = q.get("n").and_then(|v| v.parse().ok()).unwrap_or(20).clamp(1, 500);
+    let n: usize = q.get("n").and_then(|v| v.parse().ok()).unwrap_or(20).clamp(1, 500);
     let payload = blocking(state.clone(), move |s| {
+        let index = s.index().ok_or(AppError::Warming)?;
         let mut boot = list_boot(
             "author",
             "Authors",
-            "Works by one byline, and the bylines that share its works.",
+            "Works by one byline, and the bylines that share them. Matching is a \
+             substring over the byline string, kudos-ordered — the same rule the \
+             previous implementation used.",
         );
         boot["query"] = json!(name);
         if name.trim().is_empty() {
             boot["note"] = json!("Type a name to see their shelf.");
             return Ok(boot);
         }
-        let total = s.corpus.count_works_by_author(name.trim())?;
-        let works = s.corpus.works_by_author(name.trim(), n)?;
-        let cards = cards_from(&s.corpus, &works)?;
-        let similar = s.corpus.similar_authors(name.trim(), 10)?;
+        let ids = index.works_by_author(name.trim(), n);
+        let similar = index.similar_authors(name.trim(), 10);
+        let works = s.corpus.works_by_ids(&ids)?;
+        let mut by_id: HashMap<i64, WorkFull> = works.into_iter().map(|w| (w.lite.id, w)).collect();
+        let ordered: Vec<WorkFull> = ids.iter().filter_map(|id| by_id.remove(id)).collect();
+        let cards = cards_from(&s.corpus, &ordered)?;
         boot["title"] = json!(format!("Works by {}", name.trim()));
         boot["cards"] = json!(cards);
-        boot["meta"] = json!({ "total": total, "shown": cards.len() });
+        boot["meta"] = json!({ "shown": cards.len() });
         let rows: Vec<Value> = similar
             .iter()
             .map(|(a, shared)| {
@@ -426,8 +573,12 @@ async fn author_page(
             })
             .collect();
         boot["blocks"] = json!([{ "heading": "Bylines that share works", "rows": rows }]);
-        if total == 0 {
-            boot["note"] = json!("No work in this mirror carries that byline.");
+        if cards.is_empty() {
+            boot["note"] = json!(format!(
+                "No work in this mirror carries “{}”. Matching is a substring of the \
+                 byline as AO3 records it, so try a shorter form.",
+                name.trim()
+            ));
         }
         Ok(boot)
     })
@@ -451,11 +602,15 @@ async fn similar_authors_json(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let name = q.get("name").or_else(|| q.get("q")).cloned().unwrap_or_default();
-    let limit: u32 = q.get("limit").and_then(|v| v.parse().ok()).unwrap_or(10).clamp(1, 100);
+    let limit: usize = q.get("limit").and_then(|v| v.parse().ok()).unwrap_or(10).clamp(1, 100);
     if name.trim().is_empty() {
         return AppError::BadRequest("name is required".into()).into_response();
     }
-    let payload = blocking(state.clone(), move |s| s.corpus.similar_authors(name.trim(), limit)).await;
+    let payload = blocking(state.clone(), move |s| {
+        let index = s.index().ok_or(AppError::Warming)?;
+        Ok(index.similar_authors(name.trim(), limit))
+    })
+    .await;
     match payload {
         Ok(rows) => {
             let list: Vec<Value> = rows

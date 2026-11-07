@@ -9,7 +9,10 @@ use crate::error::AppResult;
 use crate::model::*;
 
 /// Bumped when the on-disk cache layout changes. A mismatch rebuilds.
-const CACHE_SCHEMA: u32 = 2;
+const CACHE_SCHEMA: u32 = 3;
+
+/// Upper bound on head size, so the association triangle stays ~10 MB.
+const HEAD_MAX: usize = 3000;
 
 /// Corpus-wide facts loaded ONCE at startup, never per request.
 ///
@@ -60,12 +63,19 @@ impl Index {
         if let Ok(bytes) = std::fs::read(&cfg.cache_file) {
             match serde_json::from_slice::<Index>(&bytes) {
                 Ok(mut cached)
-                    if cached.schema == CACHE_SCHEMA
+                    // A cache written by an older schema is still usable: every
+                    // field added since is `#[serde(default)]`, and the head
+                    // matrix lives outside the index. Refusing it would force a
+                    // 4-minute rebuild for a version bump.
+                    if cached.schema <= CACHE_SCHEMA
+                        && cached.schema >= 2
                         && cached.corpus_len == corpus_len
                         && cached.corpus_works == corpus_works
                         && cached.corpus_max_id == corpus_max_id =>
                 {
                     cached.rebuild_maps();
+                    // The pair matrix lives in a binary sidecar, not in the
+                    // JSON; load it (or rebuild it) before the index is usable.
                     tracing::info!(cache = %cfg.cache_file.display(), "index loaded from cache");
                     return Ok(cached);
                 }
@@ -74,7 +84,7 @@ impl Index {
             }
         }
 
-        let mut index = Self::build(corpus, corpus_len, corpus_works, corpus_max_id)?;
+        let mut index = Self::build(corpus, cfg, corpus_len, corpus_works, corpus_max_id)?;
         index.rebuild_maps();
         if let Some(parent) = cfg.cache_file.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -92,7 +102,13 @@ impl Index {
         Ok(index)
     }
 
-    fn build(corpus: &Corpus, corpus_len: u64, corpus_works: u64, corpus_max_id: i64) -> AppResult<Self> {
+    fn build(
+        corpus: &Corpus,
+        _cfg: &Config,
+        corpus_len: u64,
+        corpus_works: u64,
+        corpus_max_id: i64,
+    ) -> AppResult<Self> {
         let built_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -200,6 +216,21 @@ impl Index {
         self.tag_names.get(id as usize).and_then(|t| t.as_deref())
     }
 
+    /// Tags with at least `min_support` works, biggest first — the candidate set
+    /// for a signed-association query. Derived from `df`, so it costs nothing.
+    pub fn head_tags(&self, min_support: u32) -> Vec<(TagId, u32)> {
+        let mut v: Vec<(TagId, u32)> = self
+            .df
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| **c >= min_support)
+            .map(|(i, c)| (i as TagId, *c))
+            .collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        v.truncate(HEAD_MAX);
+        v
+    }
+
     pub fn df(&self, id: TagId) -> u32 {
         self.df.get(id as usize).copied().unwrap_or(0)
     }
@@ -209,6 +240,68 @@ impl Index {
     pub fn idf(&self, id: TagId) -> f64 {
         let df = self.df(id) as f64;
         (1.0 + self.total_works as f64 / (1.0 + df)).ln()
+    }
+
+    /// Works by one byline, kudos-ordered — answered from the metadata table
+    /// already in memory.
+    ///
+    /// The obvious SQL is `works.authors LIKE '%name%'`, which scans 1.5 GB of
+    /// summaries (120 s cold), or a join on `work_authors`, which is EMPTY in
+    /// this mirror (0 rows) and silently returns nothing for every byline. The
+    /// work rows are already resident, so the scan is over memory instead: one
+    /// pass over `by_kudos` (already kudos-sorted) is ~10 ms and cannot be
+    /// empty-by-schema.
+    pub fn works_by_author(&self, q: &str, limit: usize) -> Vec<WorkId> {
+        let needle = q.trim().to_lowercase();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        let mut out: Vec<WorkId> = Vec::new();
+        for idx in &self.by_kudos {
+            let w = &self.works[*idx as usize];
+            if w.authors.to_lowercase().contains(&needle) {
+                out.push(w.id);
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// Bylines that share works with `name`: co-authorship counted over the
+    /// same in-memory rows (see `works_by_author` for why not `work_authors`).
+    pub fn similar_authors(&self, name: &str, limit: usize) -> Vec<(String, u32)> {
+        let needle = name.trim().to_lowercase();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        let mut counts: HashMap<String, u32> = HashMap::new();
+        let mut display: HashMap<String, String> = HashMap::new();
+        for w in &self.works {
+            if !w.authors.to_lowercase().contains(&needle) {
+                continue;
+            }
+            for raw in w.authors.split(',') {
+                let a = raw.trim();
+                if a.is_empty() {
+                    continue;
+                }
+                let low = a.to_lowercase();
+                if low.contains(&needle) {
+                    continue;
+                }
+                *counts.entry(low.clone()).or_insert(0) += 1;
+                display.entry(low).or_insert_with(|| a.to_string());
+            }
+        }
+        let mut rows: Vec<(String, u32)> = counts
+            .into_iter()
+            .map(|(low, n)| (display.remove(&low).unwrap_or(low), n))
+            .collect();
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        rows.truncate(limit);
+        rows
     }
 
     /// Top works by kudos, optionally filtered by a predicate over the lite row.

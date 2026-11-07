@@ -1,4 +1,5 @@
 pub mod api;
+pub mod assoc;
 pub mod assets;
 pub mod catalog;
 pub mod config;

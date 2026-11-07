@@ -27,6 +27,10 @@ code() {
 has()  { case "$1" in *"$2"*) return 0 ;; *) return 1 ;; esac; }
 hasi() { local hay=${1,,} needle=${2,,}; case "$hay" in *"$needle"*) return 0 ;; *) return 1 ;; esac; }
 body() { curl -s --max-time 150 "$1" 2>/dev/null; }
+# Count occurrences of a fixed string. Used where the check must fail on an
+# EMPTY result: a page title proves the route exists, not that it has data —
+# which is how /author shipped returning zero works for every byline.
+cnt() { printf '%s' "$1" | grep -o -- "$2" | wc -l | tr -d ' '; }
 
 stat=$(code "$BASE/api/v1/health")
 if [ "$stat" != "200" ]; then
@@ -121,7 +125,22 @@ p1() { # path, marker, [status]
 }
 
 p1 "/neighbours" "Name a tag"
-p1 "/neighbours?tag=slow%20burn" "Co-occurring with"
+
+nb=$(body "$BASE/neighbours?tag=slow%20burn")
+[ "$(cnt "$nb" 'lift ')" -ge 5 ] && ok "neighbours carry lift statistics" || bad "neighbours: no lift rows"
+[ "$(cnt "$nb" 'lift [2-9]\.')" -ge 1 ] && ok "neighbours include a lift above 2x" || bad "neighbours: no lift above 2x"
+
+rep=$(body "$BASE/neighbours?tag=slow%20burn&mode=repel")
+[ "$(cnt "$rep" 'lift ')" -ge 5 ] && ok "repel mode lists rows" || bad "repel mode: no rows"
+[ "$(cnt "$rep" 'lift 0\.00')" -ge 1 ] && ok "repel mode finds a genuinely absent tag" || bad "repel mode: no zero-lift rows"
+
+au=$(body "$BASE/author?q=The_Dark_Wolf_Shiro")
+[ "$(cnt "$au" 'work blurb')" -ge 1 ] && ok "author page returns works" || bad "author page returned no works"
+
+# Co-authorship on a byline that HAS a co-author: a solo byline legitimately
+# lists none, and asserting on one is how a data check becomes a markup check.
+co=$(body "$BASE/author?q=AgentMalkere")
+[ "$(cnt "$co" 'shared works')" -ge 1 ] && ok "author page names co-authors" || bad "author page: no co-authors for a multi-author byline"
 p1 "/underrated?n=5" "work blurb"
 p1 "/surprise" "Surprise me"
 p1 "/path/30788489?steps=3" "The path"

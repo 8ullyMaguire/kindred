@@ -25,6 +25,46 @@ pub struct AppState {
     pub state_db: Option<Arc<crate::state_db::StateDb>>,
     /// AO3's media taxonomy from the harvest catalogue. `None` when absent.
     pub catalog: Option<Arc<crate::catalog::Catalog>>,
+    /// Full-mirror tag association. Empty until the first request that needs it:
+    /// building it is a full pass over `work_tags`, and a batch job must never be
+    /// able to hold readiness at 503 (it did, once).
+    pub assoc: Arc<Assoc>,
+}
+
+#[derive(Default)]
+pub struct Assoc {
+    matrix: std::sync::RwLock<Option<Arc<crate::assoc::HeadMatrix>>>,
+    building: std::sync::atomic::AtomicBool,
+}
+
+impl Assoc {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn get(&self) -> Option<Arc<crate::assoc::HeadMatrix>> {
+        self.matrix.read().ok().and_then(|g| g.clone())
+    }
+
+    pub fn set(&self, m: crate::assoc::HeadMatrix) {
+        if let Ok(mut g) = self.matrix.write() {
+            *g = Some(Arc::new(m));
+        }
+        self.building
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Only one thread may build; the rest get `false` and render "computing".
+    pub fn try_start_build(&self) -> bool {
+        !self
+            .building
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn end_build(&self) {
+        self.building
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl AppState {

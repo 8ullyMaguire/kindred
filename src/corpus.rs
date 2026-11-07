@@ -239,26 +239,128 @@ impl Corpus {
     /// Tag co-occurrence neighbours for up to a dozen seed tags, strongest first.
     /// One indexed lookup per tag: a single scan of `cooccurrence_edges` is
     /// minutes on this mirror, so the per-tag index is the only usable shape.
+    ///
+    /// The graph is stored in ONE direction per pair (for "Slow Burn": 18,937
+    /// rows as `tag_a`, 652 as `tag_b`), so querying `tag_a_id` alone silently
+    /// loses most of a tag's neighbours. Both directions, always.
     pub fn neighbours(&self, tag_ids: &[u32], per_tag: u32) -> AppResult<Vec<(u32, u32)>> {
         let mut votes: HashMap<u32, u32> = HashMap::new();
         for tag in tag_ids {
-            let rows = self.with(|c| {
-                let mut stmt = c.prepare(
-                    "SELECT tag_b_id, cooccur_count FROM cooccurrence_edges
-                     WHERE tag_a_id = ?1 ORDER BY cooccur_count DESC LIMIT ?2",
-                )?;
-                let it = stmt.query_map(rusqlite::params![*tag as i64, per_tag as i64], |r| {
-                    Ok((r.get::<_, i64>(0)? as u32, r.get::<_, i64>(1)? as u32))
-                })?;
-                it.collect::<rusqlite::Result<Vec<_>>>()
-            })?;
-            for (b, count) in rows {
+            for (b, count) in self.tag_edges(*tag)? {
                 *votes.entry(b).or_insert(0) += count;
             }
         }
         let mut out: Vec<(u32, u32)> = votes.into_iter().collect();
         out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        out.truncate((per_tag as usize).max(1) * tag_ids.len().max(1));
         Ok(out)
+    }
+
+    /// Every stored co-occurrence edge for one tag, in either direction.
+    pub fn tag_edges(&self, tag_id: u32) -> AppResult<HashMap<u32, u32>> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT other, co FROM (
+                     SELECT tag_b_id AS other, cooccur_count AS co
+                       FROM cooccurrence_edges WHERE tag_a_id = ?1
+                     UNION ALL
+                     SELECT tag_a_id AS other, cooccur_count AS co
+                       FROM cooccurrence_edges WHERE tag_b_id = ?1
+                 )",
+            )?;
+            let it = stmt.query_map([tag_id as i64], |r| {
+                Ok((r.get::<_, i64>(0)? as u32, r.get::<_, i64>(1)? as u32))
+            })?;
+            let mut out: HashMap<u32, u32> = HashMap::new();
+            for row in it {
+                let (other, co) = row?;
+                // A pair stored in both directions must not be double counted.
+                let e = out.entry(other).or_insert(0);
+                *e = (*e).max(co);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Co-occurrence counts between the head tags, over the WHOLE mirror.
+    ///
+    /// One sequential pass over `work_tags` in primary-key order: for each work,
+    /// take the tags that are in the head and emit every pair. With 34.5 tags a
+    /// work and ~3.5 of them in the head, that is ~6 pair increments per work,
+    /// so ~700k total for the 2,232-tag head — a few seconds, not the 65M a
+    /// full pair space would need.
+    ///
+    /// Returns `(i, j, count)` with `i < j` as indices into `head`.
+    pub fn head_cooccurrence(&self, head: &[u32]) -> AppResult<Vec<(u32, u32, u32)>> {
+        let index_of: HashMap<u32, u32> = head
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (*id, i as u32))
+            .collect();
+        let mut pairs: HashMap<u64, u32> = HashMap::new();
+        // `with_dedicated`: this pass runs for minutes. Taking a pooled slot
+        // would starve every request behind it — the server hung on /author
+        // while the build held one of two connections, and nothing logged a
+        // reason. A batch job gets its own connection or it does not run.
+        self.with_dedicated(|c| {
+            let mut stmt = c.prepare("SELECT work_id, tag_id FROM work_tags ORDER BY work_id")?;
+            let mut rows = stmt.query([])?;
+            let mut current: Option<i64> = None;
+            let mut here: Vec<u32> = Vec::with_capacity(16);
+            let flush = |here: &mut Vec<u32>, pairs: &mut HashMap<u64, u32>| {
+                if here.len() < 2 {
+                    here.clear();
+                    return;
+                }
+                here.sort_unstable();
+                here.dedup();
+                for x in 0..here.len() {
+                    for y in (x + 1)..here.len() {
+                        let (i, j) = (here[x], here[y]);
+                        *pairs.entry(((i as u64) << 32) | j as u64).or_insert(0) += 1;
+                    }
+                }
+                here.clear();
+            };
+            while let Some(row) = rows.next()? {
+                let work: i64 = row.get(0)?;
+                let tag: i64 = row.get(1)?;
+                if Some(work) != current {
+                    flush(&mut here, &mut pairs);
+                    current = Some(work);
+                }
+                if let Some(i) = index_of.get(&(tag as u32)) {
+                    here.push(*i);
+                }
+            }
+            flush(&mut here, &mut pairs);
+            Ok::<(), rusqlite::Error>(())
+        })?;
+        let mut out: Vec<(u32, u32, u32)> = pairs
+            .into_iter()
+            .map(|(k, v)| ((k >> 32) as u32, (k & 0xffff_ffff) as u32, v))
+            .collect();
+        out.sort_unstable();
+        Ok(out)
+    }
+
+    /// The basis the co-occurrence graph was built over: (works, computed_at).
+    ///
+    /// This is NOT the mirror's work count. The graph covers 20,262 works while
+    /// the mirror holds 116,433, so any probability that divides by the mirror
+    /// size is wrong by a constant factor — every pair looks like it repels.
+    /// The pages print this number next to the statistic.
+    pub fn graph_basis(&self) -> AppResult<(u64, String)> {
+        self.with(|c| {
+            match c.query_row(
+                "SELECT total_works, computed_at FROM cooccurrence_graph_meta WHERE id = 1",
+                [],
+                |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, String>(1)?)),
+            ) {
+                Ok(v) => Ok(v),
+                Err(_) => Ok((0, String::from("unknown"))),
+            }
+        })
     }
 
     /// Works co-bookmarked with the seed: readers who bookmarked the seed and
@@ -349,67 +451,18 @@ impl Corpus {
         })
     }
 
-    /// Works by one byline, kudos-ordered, through `work_authors`.
-    ///
-    /// The Go page matches `works.authors LIKE '%name%'`, which scans the whole
-    /// table — 1.5 GB of summaries — and took 120 s cold here. `work_authors`
-    /// has an index on `authors` and one row per (work, author), so this is a
-    /// point lookup: the same answer for an exact byline, without the scan.
-    pub fn works_by_author(&self, name: &str, limit: u32) -> AppResult<Vec<WorkFull>> {
-        self.with(|c| {
-            let mut stmt = c.prepare(
-                "SELECT w.id, w.title, w.authors, w.summary, w.rating, w.word_count, w.hits,
-                        w.kudos, w.bookmarks, w.chapters, w.language, w.complete, w.update_date, w.url
-                 FROM work_authors a JOIN works w ON w.id = a.work_id
-                 WHERE a.authors = ?1 COLLATE NOCASE
-                 ORDER BY w.kudos DESC, w.id ASC
-                 LIMIT ?2",
-            )?;
-            let it = stmt.query_map([name.trim(), limit.to_string().as_str()], row_to_work_full)?;
-            it.collect::<rusqlite::Result<Vec<_>>>()
-        })
-    }
-
-    pub fn count_works_by_author(&self, name: &str) -> AppResult<u32> {
-        self.with(|c| {
-            c.query_row(
-                "SELECT COUNT(*) FROM work_authors a WHERE a.authors = ?1 COLLATE NOCASE",
-                [name.trim()],
-                |r| r.get::<_, i64>(0).map(|v| v as u32),
-            )
-        })
-    }
-
-    /// Authors who share works with `name`, counted by shared works.
-    ///
-    /// It is co-authorship, not co-bookmarking: the mirror has `work_authors`
-    /// with an index on `authors`, so this is one indexed lookup, while a
-    /// bookmarker-based similarity would need the interaction table twice.
-    pub fn similar_authors(&self, name: &str, limit: u32) -> AppResult<Vec<(String, i64)>> {
-        self.with(|c| {
-            let mut stmt = c.prepare(
-                "SELECT a2.authors, COUNT(DISTINCT a2.work_id) AS shared
-                 FROM work_authors a1
-                 JOIN work_authors a2 ON a2.work_id = a1.work_id
-                 WHERE a1.authors = ?1 AND a2.authors <> ?1
-                 GROUP BY a2.authors
-                 ORDER BY shared DESC, a2.authors
-                 LIMIT ?2",
-            )?;
-            let it = stmt.query_map([name, limit.to_string().as_str()], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-            })?;
-            it.collect::<rusqlite::Result<Vec<_>>>()
-        })
-    }
-
     /// Co-occurrence rows for one tag: (other tag, works sharing both).
     /// Uses `idx_cooccurrence_a`, so it never scans the edge table.
     pub fn cooccurrence(&self, tag: u32, limit: u32) -> AppResult<Vec<(u32, u32)>> {
         self.with(|c| {
             let mut stmt = c.prepare(
-                "SELECT tag_b_id, cooccur_count FROM cooccurrence_edges
-                 WHERE tag_a_id = ?1 ORDER BY cooccur_count DESC LIMIT ?2",
+                "SELECT other, co FROM (
+                     SELECT tag_b_id AS other, cooccur_count AS co
+                       FROM cooccurrence_edges WHERE tag_a_id = ?1
+                     UNION ALL
+                     SELECT tag_a_id AS other, cooccur_count AS co
+                       FROM cooccurrence_edges WHERE tag_b_id = ?1
+                 ) ORDER BY co DESC LIMIT ?2",
             )?;
             let it = stmt.query_map([tag as i64, limit as i64], |r| {
                 Ok((r.get::<_, i64>(0)? as u32, r.get::<_, i64>(1)? as u32))
@@ -468,20 +521,6 @@ impl Corpus {
         }
         Ok(out)
     }
-}
-
-fn escape_like(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '%' | '_' | '\\' => {
-                out.push('\\');
-                out.push(ch);
-            }
-            _ => out.push(ch),
-        }
-    }
-    out
 }
 
 fn placeholders(n: usize) -> String {
