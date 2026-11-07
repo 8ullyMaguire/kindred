@@ -334,3 +334,43 @@ the evidence that decided each claim. These are the items it was right about.
 | when | what | evidence | status |
 | --- | --- | --- | --- |
 | 2026-11-07, one gate run | `FAIL page /rank/10057010 -> 200 (marker missing)` — a 200 with the "Rating history" marker absent, i.e. the page rendered its empty state for a work that has a rating and history rows | That run also carried two failures from a **stale `/usr/local/bin/kindred-rs`** (arena-parity "did not refuse"), so it is not a clean run. Re-checked directly: `/rank/10057010`, `/rank/4701869`, `/rank/34500952` all render the marker (3/3), and two full gates since (`127.0.0.1:8031` and the public hostname) passed the same check at **92 passed, 0 failed** | **unreproduced.** Left on the watch list rather than explained away: a 200 with missing content is the one failure mode the gate exists for, and "it passed later" is not a cause. If it recurs, the next step is to capture the body of the failing response, not to add a retry |
+
+## P2 — the port brainstorm's unadopted §5 items (verified absent, 2026-11-07)
+
+`BRAINSTORM-2026-11-07-rust-port.md` §5 marked these "Adopt" and the port never built
+them. Each was checked against the source before being written down here (grep hits in
+brackets), because a brainstorm marked "adopt" and never built is how a plan quietly
+becomes fiction.
+
+| id | item | check |
+| --- | --- | --- |
+| R10 | `GET /api/v1/mirror/age` — `max(last_updated)` + work count | absent [0 hits] |
+| R11 | ETag + `If-None-Match` on pages and `/api/v1/recommend`, keyed on mirror version | absent [0 hits] |
+| R12 | `X-Kindred-Mirror-Version` on **every** response (one middleware) | partial [1 hit] |
+| R13 | `noindex` on result and recommendation pages | absent [0 hits] |
+| R14 | Copy results as CSV, client-side | partial [4 hits — unrelated] |
+| R15 | Rank diff on re-tune — "moved up 12" | absent |
+| R16 | "N of M works in this fandom have scored candidates" | absent |
+| R17 | `Retry-After` on 503 | absent [0 hits] |
+| R18 | Startup self-test in `/api/v1/health` (one recommend, with its latency) | absent |
+
+### The six ideas from the sweep worth naming here
+
+Not a ranking of 409 — the sweep is in Concord — but the ones that change what a
+reader gets rather than adding a surface to maintain. Each cites its sweep number so
+the Concord row can be found by title.
+
+| id | item | why it is in this file rather than only in Concord |
+| --- | --- | --- |
+| R19 | **WCAG 2.1 AA as a requirement with a CI check** (436-447) | AO3's audience includes blind readers and the SPA is exactly where focus management and live regions break. This is a requirement, not a nice-to-have, and there is no accessibility check anywhere today |
+| R20 | 532 zero-click landing: the home page explains *why* each work is there | this is the second half of SPEC §7.8, which is currently **not met** — the click exists, the sentence does not |
+| R21 | 419-421 feeds for computed lists (hidden gems, daily pick) plus OPML | `/feed/tags` and `/feed/seed` exist; a feed for *computed* lists is what makes a return visit possible without accounts, which is the whole no-login story |
+| R22 | 551-552 `/stats` rendered as server-side SVG | the one public page that makes a 116k-work corpus legible, and it needs no JavaScript at all — the cheapest credibility the site can buy |
+| R23 | 640 daily pick, deterministic from date and corpus version | identical for every visitor, so it is shareable, cacheable and needs no state |
+| R24 | 486 "read the room" — the median work of a fandom | the single query that answers "is this fandom for me", and every input is already indexed |
+
+The full 409-idea product sweep (plus 21 from this project's brainstorms) is filed as
+features in `concord.polarisocial.xyz/projects/kindred` — see
+`docs/BRAINSTORM-INTAKE-2026-11-07.md` for what went where and why over SQL rather
+than the API. Concord is the triage surface; this file stays the record of what is
+*decided*.
