@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
@@ -19,6 +19,11 @@ pub struct Corpus {
     path: PathBuf,
     conns: Vec<Mutex<Connection>>,
     next: AtomicUsize,
+    /// tag_id → AO3 tag type (`fandoms`, `characters`, `relationships`,
+    /// `freeforms`, `warnings`, `categories`, `ratings`). A tag's type is fixed
+    /// for the life of the mirror, so this is cached for the process: the
+    /// neighbours page asks for up to 400 of them per request.
+    types: RwLock<HashMap<TagId, String>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -48,6 +53,7 @@ impl Corpus {
             path: path.to_path_buf(),
             conns,
             next: AtomicUsize::new(0),
+            types: RwLock::new(HashMap::new()),
         })
     }
 
@@ -67,6 +73,59 @@ impl Corpus {
     /// Used only by the startup index loader. It opens its OWN connection
     /// rather than borrowing a pooled slot: a four-minute scan must not hold
     /// one of the four connections a request needs.
+    /// The AO3 type of each tag, for the types the mirror actually carries.
+    ///
+    /// `work_tags` is keyed `(work_id, tag_id, tag_type)`, so a tag's type is not
+    /// on the `tags` row — it has to be read off an assignment. `LIMIT 1` on the
+    /// `tag_id` index is a single index seek per tag (microseconds), which is why
+    /// this is per-request rather than precomputed for 650k tags.
+    ///
+    /// Returns "unknown" for a tag with no assignments, and that string is shown
+    /// as-is: a page must not silently call an untyped tag a freeform.
+    pub fn tag_types(&self, ids: &[TagId]) -> AppResult<HashMap<TagId, String>> {
+        let mut out: HashMap<TagId, String> = HashMap::new();
+        {
+            let cache = match self.types.read() {
+                Ok(c) => c,
+                Err(p) => p.into_inner(),
+            };
+            for id in ids {
+                if let Some(t) = cache.get(id) {
+                    out.insert(*id, t.clone());
+                }
+            }
+        }
+        let missing: Vec<TagId> = ids
+            .iter()
+            .filter(|id| !out.contains_key(*id))
+            .copied()
+            .collect();
+        if missing.is_empty() {
+            return Ok(out);
+        }
+        let mut fresh: HashMap<TagId, String> = HashMap::new();
+        for id in missing {
+            let t: Option<String> = self.with(|c| {
+                let mut st = c.prepare_cached(
+                    "SELECT tag_type FROM work_tags WHERE tag_id = ?1 LIMIT 1",
+                )?;
+                st.query_row([id], |r| r.get::<_, String>(0)).optional()
+            })?;
+            fresh.insert(id, t.unwrap_or_else(|| "unknown".to_string()));
+        }
+        {
+            let mut cache = match self.types.write() {
+                Ok(c) => c,
+                Err(p) => p.into_inner(),
+            };
+            for (k, v) in &fresh {
+                cache.insert(*k, v.clone());
+            }
+        }
+        out.extend(fresh);
+        Ok(out)
+    }
+
     pub fn with_dedicated<T>(
         &self,
         f: impl FnOnce(&Connection) -> rusqlite::Result<T>,

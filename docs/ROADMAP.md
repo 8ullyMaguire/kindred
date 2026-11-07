@@ -156,7 +156,7 @@ work queue.
 | A2 | the page states its basis | **done** — "counted over all 116,433 works" |
 | A3 | NPMI + Dirichlet shrinkage for rare pairs | not started |
 | A4 | G² alongside PMI when expected < 5 | not started |
-| A5 | opposition within a tag type (warning vs warning, fandom vs fandom) | **open, and it matters** — the repel list currently mixes a BTS tag with a Batman tag and calls it taste |
+| A5 | opposition within a tag type (warning vs warning, fandom vs fandom) | **done** — `work_tags.tag_type` exists (freeforms 3.94M rows / 643,195 tags, characters 8,431, fandoms 2,716, relationships 6,411, warnings/categories/ratings 6/6/5). Repel now splits into "same kind" and "different kind — a different shelf" blocks, every row carries its kind, and the rule is a pure function (`verdict_of`) with six unit tests: a zero between two fandoms is a crossover nobody wrote, a zero between two generic freeforms with ≥5 expected is avoidance. Measured on the page: slow burn's top avoiders are `huge cock` (50.2 expected, 0 together), `triple penetration` (25.8) — real avoidance — while every fandom row moved to the other block. |
 | A6 | `/neighbours?mode=repel` | **done** |
 | A7 | opposing fandoms (tag proxy now, reader overlap later) | not started |
 | A8 | opposing authors — measure the 95th percentile of shared readers FIRST | not started; may die on sparsity (6,262 readers, 29 bookmarks each) |

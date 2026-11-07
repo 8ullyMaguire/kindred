@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use crate::api::SharedState;
 use crate::engine::{card_from, Engine, RecReq};
 use crate::error::{AppError, AppResult};
-use crate::model::{display_tag_name, WorkCard, WorkFull};
+use crate::model::{display_tag_name, TagId, WorkCard, WorkFull};
 use crate::pages::{blocking, cards_to_ssr, engine, error_page, esc, render};
 use crate::AppState;
 
@@ -226,48 +226,131 @@ async fn neighbours_page(
                     )
             });
         }
-        scored.truncate(n);
+        // A tag's kind is what separates "these are different shelves" from
+        // "these repel each other". Take a wider cut in repel mode so the type
+        // rule can promote a same-kind row that lift alone would have buried,
+        // then order by kind first: a cross-kind zero must never outrank a
+        // same-kind one.
+        scored.truncate(if repel { (n * 3).min(scored.len()) } else { n.min(scored.len()) });
 
-        let rows: Vec<Value> = scored
-            .iter()
-            .filter_map(|(lift, co, other, expected)| {
-                let tag_name = index.tag_name(*other)?;
-                Some(json!({
-                    "label": display_tag_name(tag_name),
-                    "href": format!("/tags/{other}"),
-                    "note": format!(
-                        "lift {lift:.2}× · {co} together · {expected:.1} expected"
-                    ),
-                    "value": lift,
-                }))
+        let mut ids: Vec<TagId> = Vec::with_capacity(scored.len() + 1);
+        ids.push(tag_id);
+        ids.extend(scored.iter().map(|r| r.2));
+        let types = s.corpus.tag_types(&ids)?;
+        let seed_type = types
+            .get(&tag_id)
+            .cloned()
+            .unwrap_or_else(|| "unknown".to_string());
+
+        let seed_partners = if repel {
+            top_partners(&matrix, tag_id, a, n_works, 20)
+        } else {
+            HashSet::new()
+        };
+
+        let mut same: Vec<(Value, u32, f64, String)> = Vec::new();
+        let mut cross: Vec<Value> = Vec::new();
+        for (lift, co, other, expected) in scored.iter() {
+            let Some(tag_name) = index.tag_name(*other) else {
+                continue;
+            };
+            let ty = types
+                .get(other)
+                .cloned()
+                .unwrap_or_else(|| "unknown".to_string());
+            let matches = ty == seed_type;
+            let note = if *co > 0 {
+                format!("lift {lift:.2}× · {co} together · {expected:.1} expected")
+            } else {
+                format!("never together · {expected:.1} expected by chance")
+            };
+            let row = json!({
+                "label": display_tag_name(tag_name),
+                "href": format!("/tags/{other}"),
+                "type": ty,
+                "note": note,
+                "value": lift,
+            });
+            if !repel || matches {
+                same.push((row, *co, *expected, ty));
+            } else {
+                cross.push(row);
+            }
+        }
+        same.truncate(n);
+        cross.truncate(n / 2 + 1);
+
+        // What a zero means depends on the kind of tag, and this is the whole
+        // point of W1. A fandom tag is confined to its own fandom by
+        // construction: BTS never co-occurring with Batman means nobody wrote the
+        // crossover, not that readers avoid one of them. A freeform like "Huge
+        // Cock" never appearing on a slow burn is a different statement — those
+        // are generic vocabulary used across the whole corpus, so a zero against
+        // a well-supported tag is avoidance. Characters and relationships behave
+        // like fandoms (their works are a fandom's cast).
+        let same: Vec<Value> = same
+            .into_iter()
+            .map(|(mut row, co, expected, ty)| {
+                if repel {
+                    let other = row["href"]
+                        .as_str()
+                        .and_then(|h| h.rsplit('/').next())
+                        .and_then(|id| id.parse::<TagId>().ok());
+                    let overlap = other
+                        .map(|o| {
+                            top_partners(&matrix, o, index.df(o) as f64, n_works, 20)
+                                .iter()
+                                .any(|p| seed_partners.contains(p))
+                        })
+                        .unwrap_or(false);
+                    let verdict = verdict_of(co, expected, overlap, &ty, &seed_type);
+                    row["verdict"] = json!(verdict);
+                }
+                row
             })
             .collect();
 
-        let heading = if repel {
-            format!("Rarely seen with {name}")
-        } else {
-            format!("Together with {name}")
-        };
+        let mut blocks: Vec<Value> = Vec::new();
+        if !same.is_empty() {
+            blocks.push(json!({
+                "heading": if repel {
+                    format!("Tags that avoid {name} — same kind ({seed_type})")
+                } else {
+                    format!("Together with {name}")
+                },
+                "rows": same,
+            }));
+        }
+        if repel && !cross.is_empty() {
+            blocks.push(json!({
+                "heading": "Different kind of tag — a different shelf, not opposition",
+                "rows": cross,
+            }));
+        }
         boot["title"] = json!(if repel {
             format!("Tags that avoid {name}")
         } else {
             format!("Tags near {name}")
         });
-        boot["blocks"] = json!([{ "heading": heading, "rows": rows }]);
+        boot["blocks"] = json!(blocks);
         boot["meta"] = json!({
             "seed_support": a as u32,
+            "seed_type": seed_type,
             "mirror_works": index.total_works,
             "min_support": min_support,
             "basis": "full mirror",
             "matrix_tags": matrix.head.len(),
             "matrix_built": matrix.built_at,
+            "same_kind_rows": same.len(),
+            "other_kind_rows": cross.len(),
         });
         boot["note"] = json!(format!(
-            "Counted over all {} works. Tags with fewer than {min_support} works are \
-             excluded: with under one expected shared work the ratio is noise, not taste. \
-             A zero-lift row is a real absence in this mirror, not a sampling gap — but \
-             read it as “different shelf”, not “opposite taste”: cross-fandom pairs \
-             dominate the bottom of the list.",
+            "Counted over all {} works. A tag's kind — fandom, character, relationship, \
+             freeform, warning — decides what a missing co-occurrence means: two tags of \
+             the same kind that never meet are opposition, two of different kinds are \
+             simply different shelves. Zeros are real absences in this mirror, not \
+             sampling gaps, and a row labelled “different shelf” is not evidence of \
+             opposed taste.",
             index.total_works
         ));
         if rows_empty(&boot) {
@@ -286,6 +369,75 @@ async fn neighbours_page(
         }
         Err(e) => error_page(&state, e),
     }
+}
+
+
+
+/// What a missing co-occurrence means, which depends on the kind of tag.
+///
+/// A fandom tag is confined to its own works by construction: BTS never meeting
+/// Batman means nobody wrote the crossover, not that readers avoid one of them.
+/// A freeform like "Huge Cock" never appearing on a slow burn is a different
+/// statement — those are generic vocabulary used across the whole corpus, so a
+/// zero against a well-supported tag is avoidance. Characters and relationships
+/// behave like fandoms (their works are a fandom's cast).
+pub fn verdict_of(
+    co: u32,
+    expected: f64,
+    readers_overlap: bool,
+    ty: &str,
+    seed_ty: &str,
+) -> &'static str {
+    let confined = |t: &str| matches!(t, "fandoms" | "characters" | "relationships");
+    if co > 0 {
+        // They do meet, just less often than chance would produce.
+        "opposed"
+    } else if readers_overlap {
+        // No shared works, but the same neighbours keep company with both: the
+        // readers overlap even though the tags do not. Repulsion with evidence.
+        "opposed"
+    } else if confined(ty) || confined(seed_ty) {
+        "different shelf"
+    } else if expected >= 5.0 {
+        "opposed"
+    } else {
+        "different shelf"
+    }
+}
+
+/// The `k` tags that most strongly keep company with `id`: lift ≥ 2 over at
+/// least five shared works. Used to tell "these two repel" from "these two are
+/// on different shelves" — if two tags share no partners, no reader group
+/// connects them and a zero is geography, not taste.
+fn top_partners(
+    m: &crate::assoc::HeadMatrix,
+    id: TagId,
+    support: f64,
+    n_works: f64,
+    k: usize,
+) -> HashSet<TagId> {
+    let mut v: Vec<(f64, TagId)> = Vec::new();
+    for (other, s) in &m.head {
+        if *other == id {
+            continue;
+        }
+        let co = m.co(id, *other) as f64;
+        if co < 5.0 {
+            continue;
+        }
+        let expected = support * (*s as f64) / n_works;
+        if expected <= 0.0 {
+            continue;
+        }
+        let lift = co / expected;
+        if lift < 2.0 {
+            continue;
+        }
+        v.push((lift, *other));
+    }
+    v.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    v.truncate(k);
+    v.into_iter().map(|(_, t)| t).collect()
 }
 
 /// Load the sidecar in-line (10 MB, milliseconds). Returns false when it is

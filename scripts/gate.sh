@@ -142,7 +142,22 @@ nb=$(body "$BASE/neighbours?tag=slow%20burn")
 
 rep=$(body "$BASE/neighbours?tag=slow%20burn&mode=repel")
 [ "$(cnt "$rep" 'lift ')" -ge 5 ] && ok "repel mode lists rows" || bad "repel mode: no rows"
-[ "$(cnt "$rep" 'lift 0\.00')" -ge 1 ] && ok "repel mode finds a genuinely absent tag" || bad "repel mode: no zero-lift rows"
+[ "$(cnt "$rep" 'lift 0\.00\|never together')" -ge 1 ] && ok "repel mode finds a genuinely absent tag" || bad "repel mode: no zero-lift rows"
+
+# W1: a zero only means opposition within one kind of tag. Two fandoms that never
+# meet are different shelves, not opposed taste — that was the lie on this page.
+has "$rep" 'same kind (freeforms)' && ok "repel groups rows by tag kind" || bad "repel: no same-kind grouping"
+has "$rep" 'Different kind of tag' && ok "repel separates other kinds into their own block" || bad "repel: no different-shelf block"
+# The payload rides inside a data-boot attribute, so quotes are escaped; match the
+# escaped form, not a bare word — the page's own prose contains "opposed taste".
+has "$rep" 'verdict&quot;:&quot;opposed' && ok "repel names genuine opposition" || bad "repel: nothing labelled opposed"
+has "$rep" 'different shelf' && ok "repel labels the different-shelf case" || bad "repel: no different-shelf label"
+
+# A fandom seed: rows must declare their kind (the mirror is sparse on fandom-type
+# assignments, so demanding a same-kind neighbour here would test the data, not
+# the rule — the rule itself is unit-tested in tests/repel_test.rs).
+fb=$(body "$BASE/neighbours?tag=harry%20potter%20-%20j.%20k.%20rowling&mode=repel")
+has "$fb" 'type&quot;:&quot;' && ok "fandom seed rows declare their kind" || bad "fandom seed: rows carry no kind"
 
 au=$(body "$BASE/author?q=The_Dark_Wolf_Shiro")
 [ "$(cnt "$au" 'work blurb')" -ge 1 ] && ok "author page returns works" || bad "author page returned no works"
