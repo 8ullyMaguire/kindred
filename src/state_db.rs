@@ -14,6 +14,10 @@ use crate::error::{AppError, AppResult};
 pub struct StateDb {
     path: PathBuf,
     conn: Mutex<Connection>,
+    /// How the file is actually being read: `readonly` through a normal lock, or
+    /// `immutable` because no writer can be trusted to leave a `-shm` behind.
+    /// Reported by `/api/v1/health` so the mode is a visible fact, not a comment.
+    mode: &'static str,
 }
 
 impl StateDb {
@@ -65,6 +69,7 @@ impl StateDb {
         Ok(Self {
             path: path.to_path_buf(),
             conn: Mutex::new(conn),
+            mode: if immutable { "immutable" } else { "readonly" },
         })
     }
 
@@ -106,6 +111,13 @@ pub struct RatingRow {
 }
 
 impl StateDb {
+    /// `immutable` means no writer process is expected: the port is serving a
+    /// file it has told SQLite cannot change. Anything that starts writing to the
+    /// state DB again must make the next process take the `readonly` path.
+    pub fn mode(&self) -> &'static str {
+        self.mode
+    }
+
     /// The leaderboard. `mu` is the skill estimate and `phi` its uncertainty, so
     /// the list is ordered by the conservative bound `mu - phi`, not by `mu`:
     /// sorting on `mu` alone puts a work with three lucky votes above one with

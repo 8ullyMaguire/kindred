@@ -50,6 +50,16 @@ fi
 health=$(body "$BASE/api/v1/health")
 has "$health" '"index_loaded":true' && ok "index loaded" || bad "index not loaded: $health"
 
+# The state DB is a second file with a second contract, and how it is being read
+# is a fact a reader should be able to see: "immutable" means the port has told
+# SQLite no writer can change it, which is only true while the Go build is
+# archived. If that string changes, the access path changed.
+case "$health" in
+  *'"state_db":"immutable"'*) ok "health names the state DB mode (immutable)";;
+  *'"state_db":"readonly"'*)  ok "health names the state DB mode (readonly)";;
+  *) bad "health does not name the state DB mode";;
+esac
+
 works=$(echo "$health" | sed -n 's/.*"works":\([0-9]*\).*/\1/p')
 if [ -n "$works" ] && [ "$works" -gt 1000 ]; then ok "works=$works"; else bad "works=$works"; fi
 

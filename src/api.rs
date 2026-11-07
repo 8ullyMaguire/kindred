@@ -81,6 +81,9 @@ async fn health(State(state): State<SharedState>) -> Response {
         "works": index.as_ref().map(|i| i.total_works),
         "tags": index.as_ref().map(|i| i.total_tags),
         "mode": state.cfg.mode,
+        // Named, never implied: the state DB is a different file with a
+        // different contract, and "immutable" is the promise "no writer runs".
+        "state_db": state.state_db.as_ref().map(|d| d.mode()),
     });
     if ready {
         (StatusCode::OK, Json(body)).into_response()
