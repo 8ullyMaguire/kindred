@@ -34,6 +34,8 @@ pub fn router() -> Router<SharedState> {
         .route("/feed/shelf/{name}", get(feed_shelf))
         .route("/feed.opml", get(feed_opml))
         .route("/stats", get(stats_page))
+        .route("/opposing", get(opposing_page))
+        .route("/mix", get(mix_page))
         .route("/media", get(media_index))
         .route("/media/{media}/fandoms", get(media_fandoms))
         .route("/themes", get(themes_page))
@@ -1089,6 +1091,322 @@ async fn room_page(
                 &boot,
                 &format!("{note}{cards}"),
             )
+        }
+        Err(e) => error_page(&state, e),
+    }
+}
+
+// ------------------------------------------------------------------ more like this, less like that (A10)
+
+/// Two pools, two ranks, one difference.
+///
+/// The row asked for "more like this, less like that as a rank difference of two pools", and
+/// that is literally what this is: build the pool around the seed you like, build the pool
+/// around the seed you dislike, and answer with the works that sit high in the first list and
+/// low (or absent) in the second. Ranks, not scores, because two pools are two normalisations
+/// and subtracting their scores would be subtracting apples from a different scale — the rank
+/// is the only comparable quantity across them.
+async fn mix_page(
+    State(state): State<SharedState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let like_raw = q.get("like").cloned().unwrap_or_default();
+    let unlike_raw = q.get("unlike").cloned().unwrap_or_default();
+    let n: usize = q.get("n").and_then(|v| v.parse().ok()).unwrap_or(12).clamp(1, 48);
+    let pool: usize = q.get("pool").and_then(|v| v.parse().ok()).unwrap_or(120).clamp(20, 400);
+
+    let payload = blocking(state.clone(), move |s| {
+        let _ = s.index().ok_or(AppError::Warming)?;
+        let mut boot = list_boot(
+            "mix",
+            "More like this, less like that",
+            "Name a work you want more of and a work you want less of. The answer is ranked by \
+             where each candidate sits in the two recommendation pools, because a rank is the \
+             only quantity two separately normalised pools can share.",
+        );
+        if like_raw.trim().is_empty() || unlike_raw.trim().is_empty() {
+            boot["note"] =
+                json!("Name both seeds: /mix?like=ao3_work:30788489&unlike=ao3_work:59865964");
+            return Ok(boot);
+        }
+        let parse = |v: &str| -> AppResult<i64> {
+            v.trim()
+                .trim_start_matches("ao3_work:")
+                .parse()
+                .map_err(|_| AppError::InvalidSeed(v.to_string()))
+        };
+        let like = parse(&like_raw)?;
+        let unlike = parse(&unlike_raw)?;
+        if like == unlike {
+            boot["note"] = json!("The two seeds are the same work: there is nothing to subtract.");
+            return Ok(boot);
+        }
+
+        let eng = engine(s)?;
+        let req = RecReq::new(pool, pool.saturating_mul(2), "balanced".to_string());
+        let lp = eng.recommend(like, &req)?;
+        let up = eng.recommend(unlike, &req)?;
+        let lrank: HashMap<i64, usize> = lp
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| (it.card.id, i + 1))
+            .collect();
+        let urank: HashMap<i64, usize> = up
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| (it.card.id, i + 1))
+            .collect();
+        if lrank.is_empty() && urank.is_empty() {
+            boot["note"] = json!(format!(
+                "Neither {like} nor {unlike} produced a recommendation pool, so there is no \
+                 difference to rank."
+            ));
+            return Ok(boot);
+        }
+
+        let total = pool as f64;
+        let mut scored: Vec<(i64, Option<usize>, Option<usize>, f64)> = Vec::new();
+        let mut seen: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        for id in lrank.keys().chain(urank.keys()) {
+            if *id == like || *id == unlike || !seen.insert(*id) {
+                continue;
+            }
+            let l = lrank.get(id).copied();
+            let u = urank.get(id).copied();
+            // Both halves are "how near the top of its own pool", scaled 0..1 so the two are
+            // comparable, and the unlike half is SUBTRACTED. The first version of this scored
+            // the unlike rank directly, which rewarded a work for being recommended to the
+            // reader who likes the other seed — the exact opposite of the page's promise,
+            // measured on the first request (rank 1 in both pools came out on top) and fixed
+            // here. Absent from a pool scores 0 for that half: not recommended for the seed
+            // you dislike is a neutral fact, not a penalty.
+            let lv = l.map(|r| (total - r as f64) / total).unwrap_or(0.0);
+            let uv = u.map(|r| (total - r as f64) / total).unwrap_or(0.0);
+            scored.push((*id, l, u, lv - uv));
+        }
+        scored.sort_by(|a, b| {
+            b.3.partial_cmp(&a.3)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.0.cmp(&b.0))
+        });
+        scored.truncate(n);
+        if scored.is_empty() {
+            boot["note"] = json!("The two pools share no work other than their seeds.");
+            return Ok(boot);
+        }
+
+        let chosen: Vec<i64> = scored.iter().map(|(id, _, _, _)| *id).collect();
+        let works = s.corpus.works_by_ids(&chosen)?;
+        let produced = cards_from(&s.corpus, &works)?;
+        let mut ordered: Vec<Value> = Vec::new();
+        for wid in &chosen {
+            if let Some(card) = produced.iter().find(|c| c.id == *wid) {
+                ordered.push(json!(card));
+            }
+        }
+        let mut cards = json!(ordered);
+        if let Some(arr) = cards.as_array_mut() {
+            for card in arr.iter_mut() {
+                let wid = card.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+                if let Some((_, l, u, _)) = scored.iter().find(|(id, _, _, _)| *id == wid) {
+                    let lt = l.map(|r| format!("rank {r} of {pool}")).unwrap_or_else(|| "absent from its pool".into());
+                    let ut = u.map(|r| format!("rank {r} of {pool}")).unwrap_or_else(|| "absent from its pool".into());
+                    if let Some(obj) = card.as_object_mut() {
+                        obj.insert(
+                            "why".into(),
+                            json!(format!("{lt} for the seed you like, {ut} for the one you don't")),
+                        );
+                    }
+                }
+            }
+        }
+        boot["like"] = json!(format!("ao3_work:{like}"));
+        boot["unlike"] = json!(format!("ao3_work:{unlike}"));
+        boot["pool"] = json!(pool);
+        boot["note"] = json!(format!(
+            "{} candidate{} across two {pool}-work pools; ranked by rank difference, not by \
+             score difference.",
+            scored.len(),
+            if scored.len() == 1 { "" } else { "s" }
+        ));
+        boot["cards"] = cards;
+        Ok(boot)
+    })
+    .await;
+
+    match payload {
+        Ok(boot) => {
+            let cards = boot["cards"]
+                .as_array()
+                .map(|c| cards_to_ssr(c, "Ranked by difference"))
+                .unwrap_or_default();
+            let note = boot["note"]
+                .as_str()
+                .map(|t| format!("<p class=\"note\" data-mix>{}</p>", esc(t)))
+                .unwrap_or_default();
+            render(&state, "More like this, less like that — Kindred", &boot, &format!("{note}{cards}"))
+        }
+        Err(e) => error_page(&state, e),
+    }
+}
+
+// ------------------------------------------------------------------ opposing works (A9)
+
+/// Works that the same readers read and the tags say are different.
+///
+/// The co-reader signal already existed (`corpus.collab_pool`: readers who bookmarked the
+/// seed and also bookmarked something else) and so did the tag sets; what was missing was
+/// putting them side by side. A work with 16 shared readers and ONE tag in common is a much
+/// more interesting answer to "what else is like this" than a work with 15 shared tags and no
+/// readers, and no ranking on the site could say that before.
+///
+/// Deviation from the roadmap as written: the row said this needed "the tag-neighbour set per
+/// work, which needs the pool cache warmed per seed". Intersecting tag sets directly gives a
+/// stronger and cheaper answer — a cold pool build on this host is 40 s and would have made
+/// the page unusable, while the intersection is two indexed reads.
+async fn opposing_page(
+    State(state): State<SharedState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let seed_raw = q.get("seed").cloned().unwrap_or_default();
+    let min_shared: u32 = q
+        .get("min_shared")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3)
+        .clamp(1, 64);
+    let n: usize = q.get("n").and_then(|v| v.parse().ok()).unwrap_or(12).clamp(1, 48);
+
+    let payload = blocking(state.clone(), move |s| {
+        let _ = s.index().ok_or(AppError::Warming)?;
+        let mut boot = list_boot(
+            "opposing",
+            "Opposing works",
+            "What the same readers read, when the tags disagree. Two works nobody shares \
+             readers for are not an opposition; two works shared by sixteen readers that \
+             share almost no tags are.",
+        );
+        boot["min_shared"] = json!(min_shared);
+        if seed_raw.trim().is_empty() {
+            boot["note"] = json!("Name a seed: /opposing?seed=ao3_work:30788489&min_shared=3");
+            return Ok(boot);
+        }
+        let id: i64 = seed_raw
+            .trim()
+            .trim_start_matches("ao3_work:")
+            .parse()
+            .map_err(|_| AppError::InvalidSeed(seed_raw.clone()))?;
+
+        // Co-readers, widest first. 2000 is a scan cap, not a claim: the pairs above
+        // min_shared are far fewer, and a seed with thousands of co-bookmarks would otherwise
+        // build tag sets for thousands of works to answer a twelve-row page.
+        let pool = s.corpus.collab_pool(id, 2000)?;
+        let candidates: Vec<(i64, u32)> = pool
+            .into_iter()
+            .filter(|(_, shared)| *shared >= min_shared)
+            .take(400)
+            .collect();
+        if candidates.is_empty() {
+            boot["note"] = json!(format!(
+                "No work shares {min_shared}+ readers with {id} in this mirror. Lower \
+                 min_shared, or pick a more-bookmarked seed."
+            ));
+            boot["seed"] = json!(format!("ao3_work:{id}"));
+            return Ok(boot);
+        }
+
+        let mut ids: Vec<i64> = vec![id];
+        ids.extend(candidates.iter().map(|(w, _)| *w));
+        let tags = s.corpus.tags_for_works(&ids)?;
+        let seed_tags: std::collections::HashSet<u32> = tags
+            .get(&id)
+            .map(|t| t.iter().map(|r| r.id).collect())
+            .unwrap_or_default();
+        if seed_tags.is_empty() {
+            boot["note"] = json!(format!(
+                "{id} has no tags in this mirror, so there is nothing to compare a candidate \
+                 against. Opposing works needs both halves."
+            ));
+            return Ok(boot);
+        }
+
+        // Rank: shared readers first (that is the signal), then FEWEST tags in common (that
+        // is the opposition), then id for stability.
+        let mut scored: Vec<(i64, u32, usize)> = candidates
+            .iter()
+            .map(|(w, shared)| {
+                let overlap = tags
+                    .get(w)
+                    .map(|t| t.iter().filter(|r| seed_tags.contains(&r.id)).count())
+                    .unwrap_or(0);
+                (*w, *shared, overlap)
+            })
+            .collect();
+        scored.sort_by(|a, b| b.1.cmp(&a.1).then(a.2.cmp(&b.2)).then(a.0.cmp(&b.0)));
+        scored.truncate(n);
+
+        let chosen: Vec<i64> = scored.iter().map(|(w, _, _)| *w).collect();
+        let works = s.corpus.works_by_ids(&chosen)?;
+        // Cards go through serde because `why` is a presentational sentence, not a field of
+        // the work: the landing page and the shelves attach one the same way.
+        let produced = cards_from(&s.corpus, &works)?;
+        // Order follows the RANKING, not the database: `works_by_ids` returns rows in
+        // whatever order it found them, and the first version of this page rendered a
+        // 6-reader work eighth because of it (measured, then fixed here).
+        let mut ordered: Vec<Value> = Vec::new();
+        for wid in &chosen {
+            if let Some(card) = produced.iter().find(|c| c.id == *wid) {
+                ordered.push(json!(card));
+            }
+        }
+        let mut cards = json!(ordered);
+        if let Some(arr) = cards.as_array_mut() {
+            for card in arr.iter_mut() {
+                let wid = card.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+                if let Some((_, shared, overlap)) =
+                    scored.iter().find(|(w, _, _)| *w == wid)
+                {
+                    if let Some(obj) = card.as_object_mut() {
+                        obj.insert(
+                            "why".into(),
+                            json!(format!(
+                                "{} shared reader{}, {} tag{} in common with the seed (which has {})",
+                                shared,
+                                if *shared == 1 { "" } else { "s" },
+                                overlap,
+                                if *overlap == 1 { "" } else { "s" },
+                                seed_tags.len()
+                            )),
+                        );
+                    }
+                }
+            }
+        }
+        boot["seed"] = json!(format!("ao3_work:{id}"));
+        boot["seed_tags"] = json!(seed_tags.len());
+        boot["cards"] = json!(cards);
+        boot["note"] = json!(format!(
+            "{} works share {min_shared}+ readers with the seed; the {} below share the most \
+             readers and the fewest tags.",
+            candidates.len(),
+            scored.len()
+        ));
+        Ok(boot)
+    })
+    .await;
+
+    match payload {
+        Ok(boot) => {
+            let cards = boot["cards"]
+                .as_array()
+                .map(|c| cards_to_ssr(c, "Opposing works"))
+                .unwrap_or_default();
+            let note = boot["note"]
+                .as_str()
+                .map(|t| format!("<p class=\"note\" data-opposing>{}</p>", esc(t)))
+                .unwrap_or_default();
+            render(&state, "Opposing works — Kindred", &boot, &format!("{note}{cards}"))
         }
         Err(e) => error_page(&state, e),
     }

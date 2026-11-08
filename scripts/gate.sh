@@ -469,6 +469,114 @@ if [ "$lrc" -eq 0 ] && has "$load" 'LOAD PASS'; then
 else
   bad "load test failed: $(printf '%s' "$load" | tail -2 | tr '\n' ' ')"
 fi
+# A9: opposing works. The page must (a) say what it wants when given nothing, (b) rank by
+# shared readers and then by FEWEST tags in common, and (c) honour min_shared in the sentences
+# it prints — a reason that disagrees with the filter is worse than no reason.
+opp=$(curl -s --max-time 90 "$BASE/opposing?seed=ao3_work:30788489&min_shared=3")
+printf '%s' "$opp" > /tmp/gate_opp.html
+if grep -q 'data-opposing' /tmp/gate_opp.html; then
+  ok "A9: /opposing names how many works share readers with the seed"
+else
+  bad "A9: /opposing has no data-opposing note"
+fi
+python3 - "$BASE" <<'PY' || bad "A9: opposing works did not rank by readers then by fewest tags"
+import re, sys, urllib.request
+base = sys.argv[1]
+def fetch(u):
+    with urllib.request.urlopen(u, timeout=90) as r:
+        return r.read().decode("utf-8", "replace")
+h = fetch(base + "/opposing?seed=ao3_work:30788489&min_shared=3")
+rows = []
+for m in re.finditer(r'id="work_(\d+)"', h):
+    nxt = h.find('id="work_', m.end())
+    seg = h[m.start(): nxt if nxt != -1 else len(h)]
+    w = re.search(r'class="why">([^<]*)', seg)
+    if not w:
+        continue
+    t = w.group(1)
+    sh = re.search(r'(\d+) shared reader', t)
+    tg = re.search(r'(\d+) tags? in common', t)
+    if sh and tg:
+        rows.append((int(sh.group(1)), int(tg.group(1))))
+assert len(rows) >= 3, f"only {len(rows)} ranked works: {rows}"
+# min_shared is honoured by the sentence the page prints
+assert all(sh >= 3 for sh, _ in rows), f"a work below the floor was shown: {rows}"
+# ordering: shared desc, then tags asc
+for a, b in zip(rows, rows[1:]):
+    assert (a[0], -a[1]) >= (b[0], -b[1]), f"order broken at {a} -> {b}"
+# the page must not be a fixed list: a different seed gives a different first work
+h2 = fetch(base + "/opposing?seed=ao3_work:59865964&min_shared=3")
+f1 = re.search(r'id="work_(\d+)"', h)
+f2 = re.search(r'id="work_(\d+)"', h2)
+assert f2, "second seed produced no work"
+assert f1 and f1.group(1) != f2.group(1), (
+    f"two seeds answered with the same first work {f1.group(1) if f1 else '?'}: the page is not "
+    "reading the seed")
+print(f"A9: {len(rows)} ranked works, order {rows[:3]}...")
+PY
+# An unknown seed is answered, not crashed: the page says so by name.
+ou=$(curl -s -o /tmp/gate_opp2.html -w '%{http_code}' --max-time 60 "$BASE/opposing?seed=ao3_work:1&min_shared=3")
+if [ "$ou" = "200" ] && grep -q 'data-opposing' /tmp/gate_opp2.html; then
+  ok "A9: a seed with no co-readers is refused in words, not by crashing"
+else
+  bad "A9: an empty seed answered $ou without a note"
+fi
+
+# A10: more like this, less like that. The page prints both ranks per work, so the gate can
+# recompute the ordering from the sentences and check the SIGN: a work near the top of the
+# pool you dislike must sink, not rise.
+mix=$(curl -s --max-time 300 "$BASE/mix?like=ao3_work:30788489&unlike=ao3_work:59865964&pool=120")
+printf '%s' "$mix" > /tmp/gate_mix.html
+if grep -q 'data-mix' /tmp/gate_mix.html; then
+  ok "A10: /mix names how many candidates it compared"
+else
+  bad "A10: /mix has no data-mix note"
+fi
+python3 - "$BASE" <<'PY' || bad "A10: /mix ordering does not follow rank difference"
+import re, sys, urllib.request
+base = sys.argv[1]
+def fetch(u):
+    with urllib.request.urlopen(u, timeout=300) as r:
+        return r.read().decode("utf-8", "replace")
+def rows(page):
+    out = []
+    for m in re.finditer(r'id="work_(\d+)"', page):
+        nxt = page.find('id="work_', m.end())
+        seg = page[m.start(): nxt if nxt != -1 else len(page)]
+        w = re.search(r'class="why">([^<]*)', seg)
+        if not w:
+            continue
+        t = w.group(1).replace("&#39;", "'")
+        l = re.search(r'rank (\d+) of (\d+) for the seed you like', t)
+        u = re.search(r'rank (\d+) of (\d+) for the one you don', t)
+        if not l:
+            continue
+        total = int(l.group(2))
+        lv = (total - int(l.group(1))) / total
+        uv = (total - int(u.group(1))) / total if u else 0.0
+        out.append((m.group(1), lv - uv))
+    return out
+r = rows(fetch(base + "/mix?like=ao3_work:30788489&unlike=ao3_work:59865964&pool=120"))
+assert len(r) >= 3, f"only {len(r)} ranked works"
+for (a, sa), (b, sb) in zip(r, r[1:]):
+    assert sa >= sb - 1e-9, f"order violates rank-difference {a}={sa:.4f} -> {b}={sb:.4f}"
+# asymmetry: swapping the seeds must change the answer
+swap = fetch(base + "/mix?like=ao3_work:59865964&unlike=ao3_work:30788489&pool=120")
+fs = re.search(r'id="work_(\d+)"', swap)
+f1 = re.search(r'id="work_(\d+)"', fetch(base + "/mix?like=ao3_work:30788489&unlike=ao3_work:59865964&pool=120"))
+assert fs and f1 and fs.group(1) != f1.group(1), "swapping like/unlike changed nothing"
+print(f"A10: {len(r)} works, rank difference monotone, swapping the seeds changes the first work")
+PY
+mx=$(curl -s -o /tmp/gate_mix2.html -w '%{http_code}' --max-time 60 "$BASE/mix?like=ao3_work:30788489")
+if [ "$mx" = "200" ] && grep -q 'data-mix' /tmp/gate_mix2.html; then
+  ok "A10: one seed is refused in words, naming the two-seed form"
+else
+  bad "A10: a half-specified /mix answered $mx without a note"
+fi
+# both surfaces stay out of the index: they are queries, not pages
+grep -q 'noindex' /tmp/gate_mix.html && ok "A10: /mix is noindex (a query, not a page)" \
+  || bad "A10: /mix is indexable"
+
 # B12: per-profile ceilings are published, enforced by name, and a typo cannot kill nothing.
 bud=$(body "$BASE/api/v1/health")
 nbud=$(printf '%s' "$bud" | python3 -c "import sys,json;d=json.load(sys.stdin);print(len(d.get('algo_budget',{})))" 2>/dev/null || echo 0)
