@@ -123,6 +123,13 @@ async fn health(State(state): State<SharedState>) -> Response {
         // The search snapshot is a second corpus-derived artefact; a reader who asks
         // "is search working?" deserves the same answer shape as the mirror.
         "search": search_status(&state),
+        // B12: the per-profile ceilings this build enforces, and which profiles are disabled.
+        // Published so a client (and the gate) can read them without spending API budget.
+        "algo_budget": crate::tune::ALGO_BUDGET_MS
+            .iter()
+            .map(|(n, ms)| (n.to_string(), json!(ms)))
+            .collect::<serde_json::Map<_, _>>(),
+        "algo_kill": state.cfg.algo_kill,
         // R8: the two budgets the limiter enforces, so a client can plan instead of
         // discovering the ceiling by hitting it, and the gate can assert both exist.
         "limits": json!({
@@ -617,6 +624,24 @@ async fn recommend_inner(
         return Err(AppError::RateLimited(limit.retry_after));
     }
 
+    // B12 kill switch: a profile named in KINDRED_ALGO_KILL is refused by name, and an
+    // unknown profile is refused with the list of ones this build has, rather than being
+    // silently ignored (silently ignoring an unknown algo means returning the default
+    // ranking under a name the caller chose).
+    if let Some(name) = algo.as_deref() {
+        if state.cfg.algo_kill.iter().any(|k| k == name) {
+            return Err(AppError::BadRequest(format!(
+                "profile {name:?} is disabled by KINDRED_ALGO_KILL"
+            )));
+        }
+        if crate::tune::budget_ms(name).is_none() {
+            return Err(AppError::BadRequest(format!(
+                "unknown algorithm {name:?}; this build has {}",
+                crate::tune::algo_names().join(", ")
+            )));
+        }
+    }
+
     let seed = parse_seed(&state, &seed_raw)?;
     let max_results = state.cfg.max_results as usize;
     if n == 0 || n > max_results {
@@ -652,7 +677,23 @@ async fn recommend_inner(
     // Count only the requests that produced an answer: a 404 seed must not eat
     // a reader's budget.
     state.limiter.record(&key);
-    Ok(Json(serde_json::to_value(resp).map_err(|e| AppError::Internal(e.to_string()))?).into_response())
+    let mut value = serde_json::to_value(resp).map_err(|e| AppError::Internal(e.to_string()))?;
+    // B12: the answer carries the ceiling it was measured against, and says so when it
+    // crossed it. Over budget is a DEGRADED answer, named — not a silent 3-second reply.
+    if let (Some(name), Some(obj)) = (algo.as_deref(), value.as_object_mut()) {
+        if let Some(budget) = crate::tune::budget_ms(name) {
+            let took = obj.get("took_ms").and_then(|v| v.as_u64()).unwrap_or(0);
+            obj.insert("algo".into(), serde_json::json!(name));
+            obj.insert("budget_ms".into(), serde_json::json!(budget));
+            if took > budget {
+                obj.insert("over_budget".into(), serde_json::json!(true));
+                if let Some(d) = obj.get_mut("degraded").and_then(|v| v.as_array_mut()) {
+                    d.push(serde_json::json!(format!("over_budget:{name}")));
+                }
+            }
+        }
+    }
+    Ok(Json(value).into_response())
 }
 
 pub(crate) fn client_key(headers: &axum::http::HeaderMap) -> String {

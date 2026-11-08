@@ -15,6 +15,9 @@ pub struct Config {
     /// the Host header: a proxy can rewrite a header, and a canonical that points at a
     /// mirror the site did not choose is worse than none.
     pub public_base: String,
+    /// Profiles disabled by `KINDRED_ALGO_KILL` (comma separated). A kill switch that
+    /// silently accepts a typo kills nothing, so an unknown name is a startup error.
+    pub algo_kill: Vec<String>,
     /// How long a work page waits for its recommendation before serving the work alone.
     /// Measured: 40-120 s cold on this host, >240 s while a 1.9 GB copy is running.
     pub work_deadline_secs: u64,
@@ -56,6 +59,15 @@ impl Config {
             mode: std::env::var("KINDRED_MODE").unwrap_or_else(|_| "full".into()),
             rate_hour: env_u32("KINDRED_RATE_HOUR", 120)?,
             rate_day: env_u32("KINDRED_RATE_DAY", 1200)?,
+            algo_kill: std::env::var("KINDRED_ALGO_KILL")
+                .ok()
+                .map(|v| {
+                    v.split(',')
+                        .map(|x| x.trim().to_string())
+                        .filter(|x| !x.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default(),
             public_base: std::env::var("KINDRED_PUBLIC_BASE")
                 .unwrap_or_else(|_| "https://kindred.polarisocial.xyz".into()),
             work_deadline_secs: env_u32("KINDRED_WORK_DEADLINE_SECS", 25)? as u64,
@@ -143,6 +155,14 @@ impl Config {
         }
         if self.mode != "full" && self.mode != "lite" {
             errors.push(format!("mode must be full or lite, got {:?}", self.mode));
+        }
+        for name in &self.algo_kill {
+            if crate::tune::budget_ms(name).is_none() {
+                errors.push(format!(
+                    "KINDRED_ALGO_KILL names {name:?}, which is not a profile; known: {}",
+                    crate::tune::algo_names().join(", ")
+                ));
+            }
         }
         if self.max_results == 0 {
             errors.push("max_results must be > 0".into());

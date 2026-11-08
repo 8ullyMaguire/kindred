@@ -356,3 +356,35 @@ mod tests {
         assert!(t.validate().is_err());
     }
 }
+
+/// Per-algorithm latency ceilings, in milliseconds (ROADMAP B12).
+///
+/// These are MEASURED, not chosen: six warm page requests per profile on this host on
+/// 2026-11-08 gave p50s of `overlap 51`, `deep-cut 91`, `apart 92`, `together 102`,
+/// `canon 106`, `shelf 126`, `fresh 126`, `serendipity 133`. The ceiling is roughly 3x the
+/// measured p50, which is the headroom this host needs when another build is running; it is
+/// a KILL SWITCH threshold, not a performance target, so being generous costs nothing until
+/// something is genuinely wrong (a cold pool is 30-40 s and will trip any of these).
+pub const ALGO_BUDGET_MS: &[(&str, u64)] = &[
+    ("overlap", 200),
+    ("deep-cut", 350),
+    ("apart", 350),
+    ("together", 400),
+    ("canon", 450),
+    ("shelf", 550),
+    ("fresh", 550),
+    ("serendipity", 600),
+];
+
+/// The ceiling for a profile, or `None` if this build does not know the name.
+pub fn budget_ms(algo: &str) -> Option<u64> {
+    ALGO_BUDGET_MS
+        .iter()
+        .find(|(name, _)| *name == algo)
+        .map(|(_, ms)| *ms)
+}
+
+/// Every profile this build knows, in declaration order.
+pub fn algo_names() -> Vec<&'static str> {
+    ALGORITHMS.iter().map(|(name, _, _)| *name).collect()
+}

@@ -241,9 +241,14 @@ mod tests {
         assert_eq!(robots_for_path("/tags/9"), "noindex,follow");
         assert_eq!(robots_for_path("/search?q=x"), "noindex,follow");
         assert_eq!(robots_for_path("/recommend?seed=ao3_work:1"), "noindex,nofollow");
-        // /stats is a JSON endpoint, so it is neither a page nor a sitemap entry, even
-        // though it is on the site's own list of surfaces.
-        assert_eq!(robots_for_path("/stats"), "noindex,follow");
+        // /stats used to be a JSON endpoint and was deliberately left out of the sitemap.
+        // R22 made it a rendered page, so the policy followed the page: it is indexable now,
+        // and the JSON kept its own address (/api/v1/stats) rather than dragging the human
+        // URL out of the policy.
+        assert_eq!(robots_for_path("/stats"), "index,follow");
+        assert!(INDEXABLE_PATHS.contains(&"/stats"));
+        // The per-fandom query surface stays out: a fandom is a query, not a page.
+        assert_eq!(robots_for_path("/room?fandom=Naruto"), "noindex,follow");
     }
 
     #[test]

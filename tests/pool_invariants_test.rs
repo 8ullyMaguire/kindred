@@ -26,6 +26,7 @@ fn setup(name: &str) -> Engine {
         rate_hour: 100,
         rate_day: 1000,
         public_base: "https://kindred.example".to_string(),
+        algo_kill: Vec::new(),
         rate_page_hour: 1200,
         rate_page_day: 20000,
         max_results: 20,

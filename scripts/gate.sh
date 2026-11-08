@@ -469,6 +469,39 @@ if [ "$lrc" -eq 0 ] && has "$load" 'LOAD PASS'; then
 else
   bad "load test failed: $(printf '%s' "$load" | tail -2 | tr '\n' ' ')"
 fi
+# B12: per-profile ceilings are published, enforced by name, and a typo cannot kill nothing.
+bud=$(body "$BASE/api/v1/health")
+nbud=$(printf '%s' "$bud" | python3 -c "import sys,json;d=json.load(sys.stdin);print(len(d.get('algo_budget',{})))" 2>/dev/null || echo 0)
+if [ "${nbud:-0}" -eq 8 ]; then
+  ok "B12: health publishes a ceiling for each of the 8 profiles"
+else
+  bad "B12: health publishes ${nbud:-0} profile ceilings, expected 8"
+fi
+printf '%s' "$bud" | grep -q '"algo_kill"' && ok "B12: health names the profiles the kill switch has disabled" \
+  || bad "B12: health does not publish algo_kill"
+# An unknown profile is refused with the list, not silently replaced by the default ranking.
+unk=$(curl -s -o /tmp/gate_algo.txt -w '%{http_code}' --max-time 60 "$BASE/recommend?seed=ao3_work:30788489&algo=nonsense")
+if [ "$unk" = "400" ] && grep -q 'serendipity' /tmp/gate_algo.txt; then
+  ok "B12: an unknown profile answers 400 listing the profiles this build has"
+else
+  bad "B12: unknown profile answered $unk without listing the real names"
+fi
+# One real answer carries the ceiling it was measured against. A 429 here is the limiter
+# doing its job (another check owns that), so it is reported, not failed.
+arel=$(curl -s -w '\n%{http_code}' --max-time 120 "$BASE/api/v1/recommend?seed=ao3_work:30788489&n=8&algo=overlap")
+arc=$(printf '%s' "$arel" | tail -1)
+abody=$(printf '%s' "$arel" | sed '$d')
+case "$arc" in
+  200)
+    if printf '%s' "$abody" | grep -q '"budget_ms":200'; then
+      ok "B12: a recommendation names its profile and its ceiling (budget_ms 200 for overlap)"
+    else
+      bad "B12: the answer does not carry budget_ms"
+    fi ;;
+  429) printf '  skip B12: the API budget is spent; the ceiling is asserted from health\n' ;;
+  *) bad "B12: /api/v1/recommend?algo=overlap answered $arc" ;;
+esac
+
 # I8: every response the run measured names the corpus that answered it.
 mline=$(printf '%s' "$load" | grep 'mirror:' | head -1)
 case "$mline" in
