@@ -64,7 +64,11 @@ pub fn router(state: SharedState) -> Router {
     let api = api.layer(cors);
 
     api.merge(pages::router(state.clone()))
-        .fallback(pages::not_found)
+        // A page for a page, JSON for an API. The product's fallback renders HTML with a 200-shaped body, which
+        // is right for a reader who typed a wrong address and wrong for a client: `/api/v1/auth/me` answered
+        // `200 text/html` on a product that has no accounts at all, so a client could not tell "no accounts" from
+        // "signed in" (measured 2026-11-08). The path decides, not the caller.
+        .fallback(not_found_any)
         // Inside compression, so the validator is computed on the unencoded body and
         // holds for every Accept-Encoding (which is why it is a weak validator).
         .layer(middleware::from_fn_with_state(state.clone(), weak_etag))
@@ -833,6 +837,19 @@ async fn rerank_handler(Json(body): Json<serde_json::Value>) -> AppResult<Respon
 
 // ---------------------------------------------------------------- middleware
 
+/// Whether a path is an API address. A segment, not a prefix: `/apiary` is a page.
+fn is_api_path(path: &str) -> bool {
+    path == "/api" || path.starts_with("/api/")
+}
+
+/// The one fallback: a page under `/`, the estate's envelope under `/api/`.
+async fn not_found_any(State(state): State<SharedState>, req: Request<axum::body::Body>) -> Response {
+    if is_api_path(req.uri().path()) {
+        return AppError::RouteNotFound.into_response();
+    }
+    pages::not_found(State(state)).await
+}
+
 async fn trace_request(req: Request<axum::body::Body>, next: Next) -> Response {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
@@ -1128,5 +1145,29 @@ mod refusal_envelope_tests {
             .await
             .expect("response");
         assert_eq!(body_json(resp).await, json!({"works": 3}));
+    }
+
+    /// The fallback has to tell a page from an API: a wrong address typed by a reader gets the product's page, a
+    /// wrong address called by a client gets the estate's envelope. Before this, `/api/v1/auth/me` answered
+    /// `200 text/html` on a product with no accounts, which a client cannot distinguish from being signed in.
+    ///
+    /// Two halves, tested apart because a full `AppState` needs a corpus: the decision (which paths are API) and
+    /// the rendering (what an API 404 looks like). The wiring between them is asserted live —
+    /// `curl http://127.0.0.1:8030/api/v1/auth/me` in the deploy check.
+    #[test]
+    fn api_paths_are_told_apart_from_pages() {
+        assert!(is_api_path("/api/v1/auth/me"));
+        assert!(is_api_path("/api/works/1"));
+        assert!(!is_api_path("/works/1"));
+        assert!(!is_api_path("/"));
+        // `/apiary` is a page a product might serve; only the segment counts.
+        assert!(!is_api_path("/apiary"));
+    }
+
+    #[tokio::test]
+    async fn an_unknown_api_path_renders_the_envelope() {
+        let body = body_json(AppError::RouteNotFound.into_response()).await;
+        assert_eq!(body["error"]["code"], "NOT_FOUND");
+        assert!(body["error"]["message"].as_str().is_some_and(|m| !m.is_empty()));
     }
 }

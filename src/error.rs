@@ -25,6 +25,11 @@ pub enum AppError {
     Db(#[from] rusqlite::Error),
     #[error("internal error: {0}")]
     Internal(String),
+    /// No such endpoint under `/api/`. Its own variant because the path is not a resource that is missing — it
+    /// is a client asking for something this product never had, and the answer must be JSON even though this
+    /// product's fallback renders a page (M72-08: the account door has to answer the same shape everywhere).
+    #[error("no such endpoint")]
+    RouteNotFound,
 }
 
 impl AppError {
@@ -39,12 +44,15 @@ impl AppError {
             AppError::Unavailable(_) => "UNAVAILABLE",
             AppError::Db(_) => "DB_ERROR",
             AppError::Internal(_) => "INTERNAL",
+            AppError::RouteNotFound => "NOT_FOUND",
         }
     }
 
     pub fn status(&self) -> StatusCode {
         match self {
-            AppError::WorkNotFound(_) | AppError::TagNotFound(_) => StatusCode::NOT_FOUND,
+            AppError::WorkNotFound(_) | AppError::TagNotFound(_) | AppError::RouteNotFound => {
+                StatusCode::NOT_FOUND
+            }
             AppError::InvalidSeed(_) | AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
             AppError::RateLimited(_) => StatusCode::TOO_MANY_REQUESTS,
             AppError::Warming | AppError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,

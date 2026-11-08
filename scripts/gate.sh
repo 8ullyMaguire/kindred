@@ -650,7 +650,11 @@ else
   bad "F4: the recommend page does not say gravity applied"
 fi
 # The cap is enforced in config parsing too: an operator who sets 0.5 must not be told "fine".
-if KINDRED_GRAVITY=0.5 timeout 30 /usr/local/bin/kindred-rs serve --listen 127.0.0.1:8099 2>&1 | grep -q "gravity must be within"; then
+# The output goes to a file first: `... | grep -q` under `pipefail` reports 141 (SIGPIPE) when
+# grep exits on the first match, which reads as a failure of the thing being tested.
+KINDRED_GRAVITY=0.5 timeout 30 /usr/local/bin/kindred-rs serve --listen 127.0.0.1:8099 \
+  > /tmp/gate_grav_start.txt 2>&1 || true
+if grep -q "gravity must be within" /tmp/gate_grav_start.txt; then
   ok "F2: KINDRED_GRAVITY above the cap is a startup error"
 else
   bad "F2: KINDRED_GRAVITY=0.5 did not fail at startup with a named reason"
