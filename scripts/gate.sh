@@ -660,6 +660,29 @@ else
   bad "F2: KINDRED_GRAVITY=0.5 did not fail at startup with a named reason"
 fi
 
+# F6: the A/B compares two held-out dumps with the same paired bootstrap as the promotion gate,
+# and it must be able to say NO VERDICT. Small synthetic dumps keep this arm under a second.
+printf '%s\n' '{"user":1,"seed":10,"held_out":5,"a":0.10,"b":0.0}' '{"user":2,"seed":11,"held_out":5,"a":0.20,"b":0.0}' \
+  '{"user":3,"seed":12,"held_out":5,"a":0.30,"b":0.0}' > /tmp/f6_a.txt
+printf '%s\n' '{"user":1,"seed":10,"held_out":5,"a":0.40,"b":0.0}' '{"user":2,"seed":11,"held_out":5,"a":0.50,"b":0.0}' \
+  '{"user":3,"seed":12,"held_out":5,"a":0.60,"b":0.0}' > /tmp/f6_b.txt
+/usr/local/bin/kindred-rs eval --compare /tmp/f6_b.txt --dump-users /tmp/f6_a.txt --k 10 \
+  > /tmp/f6_ab.txt 2>&1 || true
+if grep -q "VERDICT: B better" /tmp/f6_ab.txt; then
+  ok "F6: the A/B calls a separated sample (every reader better)"
+else
+  bad "F6: the A/B did not call a separated sample: $(tail -1 /tmp/f6_ab.txt)"
+fi
+printf '%s\n' '{"user":1,"seed":10,"held_out":5,"a":0.10,"b":0.0}' '{"user":2,"seed":11,"held_out":5,"a":0.90,"b":0.0}' > /tmp/f6_c.txt
+printf '%s\n' '{"user":1,"seed":10,"held_out":5,"a":0.40,"b":0.0}' '{"user":2,"seed":11,"held_out":5,"a":0.50,"b":0.0}' > /tmp/f6_d.txt
+/usr/local/bin/kindred-rs eval --compare /tmp/f6_d.txt --dump-users /tmp/f6_c.txt --k 10 \
+  > /tmp/f6_cd.txt 2>&1 || true
+if grep -q "NO VERDICT" /tmp/f6_cd.txt; then
+  ok "F6: the A/B says NO VERDICT when the interval straddles zero"
+else
+  bad "F6: the A/B invented a verdict on a mixed sample: $(tail -1 /tmp/f6_cd.txt)"
+fi
+
 # B12: per-profile ceilings are published, enforced by name, and a typo cannot kill nothing.
 bud=$(body "$BASE/api/v1/health")
 nbud=$(printf '%s' "$bud" | python3 -c "import sys,json;d=json.load(sys.stdin);print(len(d.get('algo_budget',{})))" 2>/dev/null || echo 0)

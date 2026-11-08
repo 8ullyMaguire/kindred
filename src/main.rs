@@ -39,6 +39,8 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
         "--readers",
         "--min-readers",
         "--dump-users",
+        "--gravity",
+        "--compare",
     ];
     let mut server_args: Vec<String> = Vec::new();
     let mut i = 0;
@@ -68,7 +70,76 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
     let cfg = Config::from_args(&with_preflight)?;
     let corpus = Arc::new(Corpus::open(&cfg.corpus, cfg.pool_connections)?);
     let idx = Arc::new(Index::load(&corpus, &cfg)?);
-    let engine = kindred_rs::engine::Engine::new(corpus.clone(), idx.clone());
+    // F6: an A/B over the owner prior is a comparison of two dumps taken with different
+    // weights, so the engine that produces a dump has to be able to carry the prior at all.
+    let profile = kindred_rs::profile::OwnerProfile::load(&cfg.profile)
+        .ok()
+        .map(std::sync::Arc::new);
+    let graph = kindred_rs::taggraph::open(&cfg.search_db, &cfg.tag_graph).map(std::sync::Arc::new);
+    let engine = kindred_rs::engine::Engine::new(corpus.clone(), idx.clone())
+        .with_profile(profile)
+        .with_graph(graph);
+
+    // `--compare A B` is the measurement, not a re-run: two dumps, paired by reader, and the
+    // same bootstrap the promotion gate uses.
+    if let Some(b) = flag_value(args, "--compare") {
+        let a = flag_value(args, "--dump-users").unwrap_or_default();
+        if a.is_empty() {
+            anyhow::bail!("--compare needs --dump-users for arm A and --compare for arm B");
+        }
+        let read = |path: &str| -> anyhow::Result<std::collections::HashMap<i64, f64>> {
+            let text = std::fs::read_to_string(path)
+                .map_err(|e| anyhow::anyhow!("cannot read {path}: {e}"))?;
+            let mut out = std::collections::HashMap::new();
+            for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                let v: serde_json::Value = serde_json::from_str(line)
+                    .map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
+                let user = v["user"].as_i64().unwrap_or(-1);
+                out.insert(user, v["a"].as_f64().unwrap_or(0.0));
+            }
+            Ok(out)
+        };
+        let k: usize = flag_value(args, "--k").and_then(|v| v.parse().ok()).unwrap_or(10);
+        let arm_a = read(&a)?;
+        let arm_b = read(&b)?;
+        let mut deltas: Vec<f64> = Vec::new();
+        let mut na = 0.0;
+        let mut nb = 0.0;
+        for (user, va) in &arm_a {
+            if let Some(vb) = arm_b.get(user) {
+                deltas.push(vb - va);
+                na += va;
+                nb += vb;
+            }
+        }
+        let n = deltas.len();
+        if n == 0 {
+            anyhow::bail!("the two dumps share no readers");
+        }
+        let mean = deltas.iter().sum::<f64>() / n as f64;
+        let (lo, hi) = kindred_rs::eval::bootstrap_ci(&deltas);
+        println!("paired readers: {n}");
+        println!("arm A recall@{k}: {:.4}   arm B recall@{k}: {:.4}", na / n as f64, nb / n as f64);
+        println!("delta (B - A): {mean:+.4}   95% CI [{lo:+.4}, {hi:+.4}]");
+        if lo > 0.0 {
+            println!("VERDICT: B better on this sample (the interval excludes zero)");
+        } else if hi < 0.0 {
+            println!("VERDICT: B worse on this sample (the interval excludes zero)");
+        } else {
+            println!("NO VERDICT: the interval straddles zero — this sample cannot tell A from B");
+        }
+        return Ok(0);
+    }
+
+    let gravity: f64 = flag_value(args, "--gravity")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(cfg.gravity);
+    if !(0.0..=kindred_rs::profile::MAX_GRAVITY).contains(&gravity) {
+        anyhow::bail!(
+            "--gravity must be within 0..={} (got {gravity})",
+            kindred_rs::profile::MAX_GRAVITY
+        );
+    }
 
     let algo = flag_value(args, "--algo").unwrap_or_default();
     let against = flag_value(args, "--against").unwrap_or_default();
@@ -89,6 +160,7 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
         use std::io::Write;
         let lists = engine.corpus.reader_lists(3, max_readers)?;
         let req_a = kindred_rs::engine::RecReq::new(k, engine.cfg_pool_cap(), "full".into())
+            .with_gravity(Some(gravity))
             .with_algo(if algo.is_empty() || algo == "full" {
                 None
             } else {
