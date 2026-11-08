@@ -116,6 +116,16 @@ not a missing feature.
 The cold number is why the readiness flag exists and why the precomputed-tag-graph
 item (#8) is P2 rather than optional on this host.
 
+**#8, half built (2026-11-09).** Snapshot-backed candidate generation and a 12 MB per-tag
+neighbour sidecar (`build-tag-graph`, 25,799 tags, top 64) plus sorted id walks in
+`tags_for_works` / `works_by_ids`. Cold pool for one seed, caches dropped before each run:
+**217 s → 103 s** (a repeat run the same day measured 171 s — the variance is I/O, not code).
+Warm, the same pool builds in **284 ms**. The remaining cold cost is reading a large share of
+the mirror's `works`/`work_tags` pages through a cold cache on a host whose RAM is shared with
+everything else; the next step is serving the whole pool from the 505 MB snapshot (it would need
+kudos/word counts) or precomputing pools for head seeds, not another index. `KINDRED_PHASES=1`
+prints the breakdown (`seed_tags=.. pool_built=..`) so this is not re-guessed.
+
 ## Traps found in the tooling itself (2026-11-07, later)
 
 - **`echo "$x" | grep -q …` under `set -o pipefail` reports success as failure.** `grep -q`
