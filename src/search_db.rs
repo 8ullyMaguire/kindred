@@ -244,6 +244,18 @@ pub fn build(corpus: &Corpus, out: &Path) -> Result<BuildReport> {
             let mut ins = conn.prepare("INSERT INTO interactions (user_id, work_id) VALUES (?1, ?2)")?;
             conn.execute_batch("BEGIN")?;
             let n = corpus.with_dedicated(|c| {
+                // A mirror without the interaction table (test fixtures, or a mirror that has
+                // never been through a reader sync) is not an error: the pool simply has no
+                // collaborator candidates, which is the same answer as an empty table.
+                let present: i64 = c.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master
+                      WHERE type = 'table' AND name = 'user_work_interactions'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                if present == 0 {
+                    return Ok(0u64);
+                }
                 let mut stmt = c.prepare(
                     "SELECT user_id, work_id FROM user_work_interactions
                      WHERE interaction_type = 'bookmarked'",

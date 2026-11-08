@@ -28,6 +28,9 @@ fn base() -> Config {
         work_deadline_secs: 25,
         lists: std::path::PathBuf::from("lists.json"),
         fandom_edges: std::path::PathBuf::from("/nonexistent/fandom-edges.json"),
+        profile: std::path::PathBuf::from("/nonexistent/owner-profile.json"),
+        gravity: 0.12,
+        tag_graph: std::path::PathBuf::from("/nonexistent/tag-graph.bin"),
         search_db: std::path::PathBuf::from("search.db"),
     }
 }
