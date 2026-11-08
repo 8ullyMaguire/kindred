@@ -9,6 +9,7 @@ pub mod corpus;
 pub mod engine;
 pub mod error;
 pub mod eval;
+pub mod fandoms;
 pub mod glicko;
 #[cfg(feature = "ingest")]
 pub mod ingest;

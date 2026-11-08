@@ -38,6 +38,9 @@ pub struct AppState {
     /// absent: the page then falls back to the index order and says why the work is there
     /// from the counters the index already holds.
     pub lists: Option<Arc<crate::lists::Lists>>,
+    /// Fandom-level verdicts over the freeform vocabulary (ROADMAP A7). None means the
+    /// neighbours page shows only the co-occurrence half and says nothing about taste.
+    pub fandom_edges: Option<Arc<crate::fandoms::Edges>>,
     /// AO3's media taxonomy from the harvest catalogue. `None` when absent.
     pub catalog: Option<Arc<crate::catalog::Catalog>>,
     /// Full-mirror tag association. Empty until the first request that needs it:

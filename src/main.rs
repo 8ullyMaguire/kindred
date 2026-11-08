@@ -332,6 +332,43 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if cmd == "build-fandom-edges" {
+        // ROADMAP A7: roll the freeform-tag layer up to a fandom-level verdict. 2,716 fandoms
+        // by ~1,500 head freeforms is a build-time quantity; the page reads the sidecar.
+        let mut rest: Vec<String> = Vec::new();
+        let mut out: Option<std::path::PathBuf> = None;
+        let mut i = 1;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--out" => {
+                    out = args.get(i + 1).map(std::path::PathBuf::from);
+                    i += 2;
+                }
+                other => {
+                    rest.push(other.to_string());
+                    i += 1;
+                }
+            }
+        }
+        let cfg = kindred_rs::config::Config::from_args(&rest)?;
+        let out = out.unwrap_or_else(kindred_rs::fandoms::default_path);
+        let t0 = std::time::Instant::now();
+        let edges = kindred_rs::fandoms::build(&cfg.search_db)?;
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&out, serde_json::to_vec(&edges)?)?;
+        println!(
+            "fandom edges: {} fandoms over {} head freeforms, mirror {}, written to {} in {:.1} s",
+            edges.fandoms.len(),
+            edges.features,
+            edges.mirror,
+            out.display(),
+            t0.elapsed().as_secs_f64()
+        );
+        return Ok(());
+    }
+
     if cmd == "arena-parity" {
         // W6's hard gate: replay the recorded comparisons and refuse to go further
         // if the ratings do not reproduce. Takes an explicit DB path because this
@@ -449,9 +486,29 @@ fn main() -> anyhow::Result<()> {
             "no lists sidecar; the landing page will use the index order"
         );
     }
+    let fandom_edges = match kindred_rs::fandoms::Edges::load(&cfg.fandom_edges) {
+        Ok(e) => {
+            tracing::info!(
+                path = %cfg.fandom_edges.display(),
+                fandoms = e.fandoms.len(),
+                features = e.features,
+                "fandom-edges sidecar loaded"
+            );
+            Some(Arc::new(e))
+        }
+        Err(e) => {
+            tracing::info!(
+                path = %cfg.fandom_edges.display(),
+                why = %e,
+                "no fandom-edges sidecar; /neighbours shows the co-occurrence half only"
+            );
+            None
+        }
+    };
     let state = Arc::new(kindred_rs::AppState {
         corpus: corpus.clone(),
         lists: lists.map(Arc::new),
+        fandom_edges,
         index: RwLock::new(None),
         ready: AtomicBool::new(false),
         started: Instant::now(),

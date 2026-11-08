@@ -120,3 +120,16 @@ again.
   which is what every existing row carries.
 - The parse is not rate-limit aware beyond the fixed delay — it does not read
   `Retry-After`.
+
+## Sidecars the server reads (never builds)
+
+| file | built by | what it is |
+| --- | --- | --- |
+| `~/.cache/kindred-rs/search.db` | `build-search` | the FTS5 + tags snapshot every search surface answers from |
+| `~/.cache/kindred-rs/lists.json` | `build-lists` | the four landing shelves, each pick with its sentence |
+| `~/.cache/kindred-rs/fandom-edges.json` | `build-fandom-edges` (1.5 s) | fandom-level verdicts over the freeform vocabulary: highest and lowest non-zero cosine per fandom |
+
+`kindred-ingest.service` runs `build-search` in `ExecStartPost`; run `build-lists` and
+`build-fandom-edges` after it whenever the mirror has moved, or the pages keep answering from
+the previous snapshot and say so (the sidecars carry the mirror version they were built from).
+

@@ -501,17 +501,88 @@ async fn neighbours_page(
                 "Nothing above {min_support} works has a meaningful expected overlap with this tag."
             ));
         }
+        // A7: when the tag IS a fandom, the co-occurrence rows answer a corpus question. The
+        // verdict below answers the taste question — do these two fandoms' readers want the
+        // same kind of story — from the freeform vocabulary, which is where taste lives.
+        if let Some(edges) = s.fandom_edges.as_deref() {
+            if let Some(key) = edges
+                .fandoms
+                .keys()
+                .find(|k| k.eq_ignore_ascii_case(name.trim()))
+            {
+                let f = &edges.fandoms[key];
+                boot["fandom_verdict"] = json!({
+                    "fandom": key,
+                    "works": f.works,
+                    "features": edges.features,
+                    "tagged_works": edges.tagged_works,
+                    "mirror": edges.mirror,
+                    "alike": f.alike,
+                    "apart": f.apart,
+                });
+            }
+        }
         Ok(boot)
     })
     .await;
 
     match payload {
         Ok(boot) => {
-            let ssr = blocks_ssr(&boot["blocks"]);
+            let mut ssr = blocks_ssr(&boot["blocks"]);
+            ssr.push_str(&fandom_verdict_ssr(&boot["fandom_verdict"]));
             render(&state, "Tag neighbours — Kindred", &boot, &ssr)
         }
         Err(e) => error_page(&state, e),
     }
+}
+
+/// The fandom-level verdict, in two lists and one sentence that names the cosine.
+///
+/// Printed only when the sidecar has this fandom: a missing sidecar means "not computed", and
+/// a made-up number would be worse than a missing section.
+fn fandom_verdict_ssr(v: &Value) -> String {
+    let Some(name) = v.get("fandom").and_then(|n| n.as_str()) else {
+        return String::new();
+    };
+    let works = v.get("works").and_then(|w| w.as_u64()).unwrap_or(0);
+    let features = v.get("features").and_then(|f| f.as_u64()).unwrap_or(0);
+    let tagged = v.get("tagged_works").and_then(|t| t.as_u64()).unwrap_or(0);
+    let mut out = String::new();
+    out.push_str(&format!(
+        "<section class=\"fandom-verdict\" data-fandom-verdict=\"{}\" aria-labelledby=\"fv-head\">",
+        esc(name)
+    ));
+    out.push_str(&format!(
+        "<h2 id=\"fv-head\">What {name} readers want</h2>\n<p class=\"note\">\
+         Rolled up from the freeform tags of {works} works in {name} against {features} head \
+         freeforms. Two fandoms that never meet in a single work can still want the same \
+         things, and two that always meet can want opposite things — this is the second \
+         question, and the rows above are the first. Coverage is honest, not complete: only \
+         {tagged} works in this mirror carry a fandom tag at all, so this verdict speaks about \
+         those and not about the other works on the site.</p>\n"
+    ));
+    for (key, heading) in [("alike", "Wants the same things"), ("apart", "Shares the vocabulary, spends it differently")] {
+        let Some(rows) = v.get(key).and_then(|r| r.as_array()) else { continue };
+        if rows.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("<h3>{heading}</h3>\n<ul class=\"verdict\">\n"));
+        for row in rows {
+            let Some(pair) = row.as_array() else { continue };
+            let fname = pair.first().and_then(|n| n.as_str()).unwrap_or("");
+            let cos = pair.get(1).and_then(|c| c.as_f64()).unwrap_or(0.0);
+            out.push_str(&format!(
+                "<li data-cosine=\"{cos:.3}\"><a href=\"/neighbours?tag={}\">{}</a> \
+                 <span class=\"cos\">cosine {cos:.2} — {}</span></li>\n",
+                esc(&fname.replace(' ', "%20")),
+                esc(fname),
+                crate::fandoms::Edges::verdict(cos)
+            ));
+        }
+        out.push_str("</ul>\n");
+    }
+    out.push_str("</section>");
+    out
 }
 
 

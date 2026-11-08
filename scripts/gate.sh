@@ -577,6 +577,43 @@ fi
 grep -q 'noindex' /tmp/gate_mix.html && ok "A10: /mix is noindex (a query, not a page)" \
   || bad "A10: /mix is indexable"
 
+# A7: the fandom-level verdict. Freeform vocabulary, not co-occurrence — so the arm checks the
+# SECTION exists for a fandom the sidecar covers, that the sentences carry real cosines in
+# order, that a NON-fandom tag gets no section at all, and that the page admits its coverage.
+nb=$(curl -s --max-time 180 "$BASE/neighbours?tag=star%20wars%20-%20all%20media%20types")
+printf '%s' "$nb" > /tmp/gate_nb.html
+if grep -q 'data-fandom-verdict' /tmp/gate_nb.html; then
+  ok "A7: a covered fandom gets a fandom-level verdict"
+else
+  bad "A7: no fandom-level verdict for a fandom the sidecar covers"
+fi
+python3 - <<'PY' || bad "A7: the verdict rows are not cosines, or are not ordered"
+import re
+h = open("/tmp/gate_nb.html", encoding="utf-8").read()
+sec = re.search(r'<section class="fandom-verdict".*?</section>', h, re.S)
+assert sec, "no verdict section"
+body = sec.group(0)
+cos = [float(x) for x in re.findall(r'data-cosine="([0-9.]+)"', body)]
+assert len(cos) >= 8, f"only {len(cos)} scored rows: {cos}"
+assert all(0.0 < c <= 1.0 for c in cos), f"a cosine outside (0,1]: {cos}"
+lits = re.findall(r'cosine ([0-9.]+)', body)
+assert len(lits) == len(cos), f"{len(lits)} printed cosines for {len(cos)} rows"
+# alike list descends, apart list ascends: both halves are printed in rank order
+half = len(cos) // 2
+assert cos[:half] == sorted(cos[:half], reverse=True), f"alike rows not descending: {cos[:half]}"
+assert cos[half:] == sorted(cos[half:]), f"apart rows not ascending: {cos[half:]}"
+# the page must say how thin the fandom tagging is rather than implying full coverage
+assert "carry a fandom tag" in body, "the verdict does not state its coverage"
+print(f"A7: {len(cos)} scored pairs, both halves in rank order, coverage stated")
+PY
+# A tag that is NOT a fandom must not acquire a verdict section.
+nbt=$(curl -s --max-time 120 "$BASE/neighbours?tag=angst")
+if printf '%s' "$nbt" | grep -q 'data-fandom-verdict'; then
+  bad "A7: a non-fandom tag acquired a fandom verdict"
+else
+  ok "A7: a non-fandom tag gets no fandom verdict"
+fi
+
 # B12: per-profile ceilings are published, enforced by name, and a typo cannot kill nothing.
 bud=$(body "$BASE/api/v1/health")
 nbud=$(printf '%s' "$bud" | python3 -c "import sys,json;d=json.load(sys.stdin);print(len(d.get('algo_budget',{})))" 2>/dev/null || echo 0)
