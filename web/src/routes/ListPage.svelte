@@ -38,24 +38,24 @@
   {#if kind === 'surprise'}
     <form class="surprise-form" method="get" action="/surprise" data-surprise>
       <input type="hidden" name="hide" value={hide} />
-      <label>At most <input type="number" name="max_words" min="100" step="100" placeholder="words" /></label>
-      <label>Rating
-        <select name="rating">
+      <label for="j-max">At most</label>
+      <input id="j-max" type="number" name="max_words" min="100" step="100" placeholder="words" />
+      <label for="j-rating">Rating</label>
+      <select id="j-rating" name="rating">
           <option value="">any</option>
           <option>General Audiences</option>
           <option>Teen And Up Audiences</option>
           <option>Mature</option>
           <option>Explicit</option>
         </select>
-      </label>
-      <label>Status
-        <select name="complete">
+      <label for="j-complete">Status</label>
+      <select id="j-complete" name="complete">
           <option value="">any</option>
           <option value="true">complete</option>
           <option value="false">in progress</option>
         </select>
-      </label>
-      <label>Not in fandom <input type="text" name="not_fandom" placeholder="e.g. Naruto" /></label>
+      <label for="j-fandom">Not in fandom</label>
+      <input id="j-fandom" type="text" name="not_fandom" placeholder="e.g. Naruto" />
       <button type="submit">Surprise me again</button>
       <button type="button" class="link" onclick={forget} data-forget>Forget my history</button>
     </form>

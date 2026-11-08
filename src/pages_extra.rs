@@ -846,15 +846,22 @@ async fn surprise_page(
             // JavaScript off gets the same form, and the gate can see it in the HTML it
             // fetches (a check that needs a browser to find a form is a check that will
             // silently stop finding it).
+            // Explicit `for`/`id` pairs, not a wrapping <label>: the audit reads labels
+            // by association (and so does a screen reader's form mode), and a wrapping
+            // label is invisible to a check that looks for `for=`.
             let form = format!(
                 "<form class=\"surprise-form\" method=\"get\" action=\"/surprise\" data-surprise>\
-                   <label>At most <input type=\"number\" name=\"max_words\" min=\"100\" step=\"100\" placeholder=\"words\" value=\"{}\"></label>\
-                   <label>Rating <select name=\"rating\"><option value=\"\">any</option>\
+                   <label for=\"s-max\">At most</label>\
+                   <input id=\"s-max\" type=\"number\" name=\"max_words\" min=\"100\" step=\"100\" placeholder=\"words\" value=\"{}\">\
+                   <label for=\"s-rating\">Rating</label>\
+                   <select id=\"s-rating\" name=\"rating\"><option value=\"\">any</option>\
                      <option{gu}>General Audiences</option><option{te}>Teen And Up Audiences</option>\
-                     <option{ma}>Mature</option><option{ex}>Explicit</option></select></label>\
-                   <label>Status <select name=\"complete\"><option value=\"\">any</option>\
-                     <option{co}>complete</option><option{ip}>in progress</option></select></label>\
-                   <label>Not in fandom <input type=\"text\" name=\"not_fandom\" value=\"\"></label>\
+                     <option{ma}>Mature</option><option{ex}>Explicit</option></select>\
+                   <label for=\"s-complete\">Status</label>\
+                   <select id=\"s-complete\" name=\"complete\"><option value=\"\">any</option>\
+                     <option{co}>complete</option><option{ip}>in progress</option></select>\
+                   <label for=\"s-fandom\">Not in fandom</label>\
+                   <input id=\"s-fandom\" type=\"text\" name=\"not_fandom\" value=\"\">\
                    <button type=\"submit\">Surprise me again</button>\
                  </form>",
                 boot["filters"]["max_words"].as_str().unwrap_or(""),

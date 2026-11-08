@@ -8,7 +8,8 @@
 :root {
   --ink: #2a2a2a;
   --ink-soft: #555;
-  --ink-faint: #777;
+  /* #777 measured 4.48:1 on white — just under AA. #6b6b6b is 5.33:1. */
+  --ink-faint: #6b6b6b;
   --red: #900;
   --red-soft: #b22;
   --line: #ddd;

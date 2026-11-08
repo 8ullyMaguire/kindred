@@ -295,6 +295,16 @@ else
 fi
 
 # W7: load test with the rule stated in the script, not after the numbers.
+# R19: WCAG 2.1 AA, the half a machine can decide. The audit lives in its own script so a
+# reader can run it alone; the gate reports its assertion count rather than "a11y ok".
+a11y=$(bash "$(dirname "$0")/a11y.sh" "$BASE" 2>&1)
+if has "$a11y" '0 failed'; then
+  n=$(printf '%s' "$a11y" | sed -n 's/^A11Y: \([0-9]*\) passed.*/\1/p')
+  ok "R19: accessibility audit passes (${n:-?} assertions)"
+else
+  bad "R19: accessibility audit: $(printf '%s' "$a11y" | grep 'FAIL' | head -3 | tr '\n' ' ')"
+fi
+
 load=$(python3 "$(dirname "$0")/load-test.py" "$ORIGIN" 120 4 2>&1)
 lrc=$?
 if [ "$lrc" -eq 0 ] && has "$load" 'LOAD PASS'; then

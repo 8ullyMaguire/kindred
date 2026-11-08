@@ -399,6 +399,23 @@ because "the same bytes" now has a second axis.
    words)`. A reason with no number is an adjective, and an adjective is what this
    criterion was written to forbid.
 
+### Accessibility (WCAG 2.1 AA)
+
+Checked mechanically by `scripts/a11y.sh` (wired into the gate): language, one `h1`, a
+`main` landmark, a working skip link, labelled form controls, `alt` text, links with
+discernible text, a shipped `:focus-visible` rule, and palette contrast computed from the
+CSS the server actually serves (worst: 5.33:1 light, 5.09:1 dark).
+
+NOT checked mechanically, and therefore not claimed: focus order, keyboard traps, live
+regions, reflow at 400% zoom, and anything that depends on rendering. axe-core is not used
+because the gate runs with no network and no `node_modules` on this host; a browser-driven
+run would need a vendored axe and a headless Chrome, which is the next step.
+
+Known deviation, kept on purpose: blurbs use `h4.heading` under an `h2`, skipping `h3`.
+That is AO3's own markup (`li.work.blurb h4.heading`), and the grammar is a stated
+constraint — changing it would break the mirrored markup contract to satisfy a heading
+order that a screen reader announces correctly anyway.
+
 ## 8. Rejected alternatives
 
 See `BRAINSTORM-2026-11-07-rust-port.md` §7 in
