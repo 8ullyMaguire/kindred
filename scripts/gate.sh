@@ -610,6 +610,52 @@ else
   ok "A7: a non-fandom tag gets no fandom verdict"
 fi
 
+# F1/F2/F4: owner gravity. The prior must (a) report itself on every ranked answer, (b) move
+# the ranking when it says it applies, (c) refuse a weight above the cap, and (d) be visible in
+# words on the HTML. A prior that is invisible is a rigged recommendation.
+gr=$(curl -s --max-time 300 "$BASE/api/v1/recommend?seed=ao3_work:30788489&n=8")
+g0=$(curl -s --max-time 300 "$BASE/api/v1/recommend?seed=ao3_work:30788489&n=8&gravity=0")
+printf '%s' "$gr" > /tmp/gate_grav.json
+python3 - <<'PY' || bad "F1/F4: meta.gravity is missing or does not describe what it used"
+import json
+d = json.load(open("/tmp/gate_grav.json"))
+g = d["meta"].get("gravity")
+assert g, "no meta.gravity on a ranked answer"
+assert g["applied"] is True, f"the profile clears the gate but gravity reports {g}"
+assert 0.0 < g["weight"] <= 0.30, f"weight {g['weight']} outside the SPEC 6a range"
+assert g["evidenced_tags"] >= 100 and g["evidence_works"] >= 20, f"below the gate but applied: {g}"
+print(f"F1: gravity applied at {g['weight']} from {g['evidenced_tags']} tags / {g['evidence_works']} works")
+PY
+gb=$(curl -s --max-time 300 "$BASE/api/v1/recommend?seed=ao3_work:30788489&n=8&gravity=0")
+if printf '%s' "$gb" | grep -q '"applied":false'; then
+  ok "F2: &gravity=0 reports the neutral ranking rather than leaning silently"
+else
+  bad "F2: &gravity=0 did not report applied:false"
+fi
+if [ "$(printf '%s' "$gr" | python3 -c 'import sys,json;print(" ".join(str(i["id"]) for i in json.load(sys.stdin)["items"]))')" != \
+     "$(printf '%s' "$gb" | python3 -c 'import sys,json;print(" ".join(str(i["id"]) for i in json.load(sys.stdin)["items"]))')" ]; then
+  ok "F1: the prior changes the ranking it claims to change"
+else
+  bad "F1: g=0.12 and g=0 returned the same ordering — the prior multiplies nothing"
+fi
+cap=$(curl -s -o /tmp/gate_grav_cap.json -w '%{http_code}' --max-time 60 "$BASE/api/v1/recommend?seed=ao3_work:30788489&gravity=0.5")
+if [ "$cap" = "400" ] && grep -q "outside 0" /tmp/gate_grav_cap.json; then
+  ok "F2: gravity above the 0.30 cap is refused by name, not clamped"
+else
+  bad "F2: gravity=0.5 answered $cap instead of a named 400"
+fi
+if curl -s --max-time 200 "$BASE/recommend?seed=ao3_work:30788489" | grep -q 'data-gravity="applied"'; then
+  ok "F4: the HTML says the ranking leans, and offers the neutral view"
+else
+  bad "F4: the recommend page does not say gravity applied"
+fi
+# The cap is enforced in config parsing too: an operator who sets 0.5 must not be told "fine".
+if KINDRED_GRAVITY=0.5 timeout 30 /usr/local/bin/kindred-rs serve --listen 127.0.0.1:8099 2>&1 | grep -q "gravity must be within"; then
+  ok "F2: KINDRED_GRAVITY above the cap is a startup error"
+else
+  bad "F2: KINDRED_GRAVITY=0.5 did not fail at startup with a named reason"
+fi
+
 # B12: per-profile ceilings are published, enforced by name, and a typo cannot kill nothing.
 bud=$(body "$BASE/api/v1/health")
 nbud=$(printf '%s' "$bud" | python3 -c "import sys,json;d=json.load(sys.stdin);print(len(d.get('algo_budget',{})))" 2>/dev/null || echo 0)

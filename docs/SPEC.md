@@ -165,12 +165,18 @@ threshold"}` — until the profile has **≥ 100 tags carrying non-zero evidence
 ≥ 20 works**. Without that gate, `owner_taste(c) = Σw·e/Σe` is 0/0 for every candidate
 and the feature ships as a coefficient that multiplies nothing.
 
-**Today's data does not clear the gate, and the spec says so.** The profile holds 35
-tags from 3 works, **every one with `evidence = 0`**, and eight of them are AO3
-warning/category tags (`f/m`, `multi`, `mature`, `rape/non-con`, …) that describe
-nearly everything. So the effective launch value is g = 0 regardless of
-`KINDRED_GRAVITY`, and "rebuild the owner profile from bookmarks" (ROADMAP F5) is not
-a refinement — it is the precondition for the feature existing at all.
+**The gate was the precondition, and it is now met.** Until 2026-11-08 the profile held 35
+tags from 3 works, **every one with `evidence = 0`**, so the effective value was g = 0
+whatever `KINDRED_GRAVITY` said. `build-profile` now derives the profile from the owner's own
+reading list — a calibre export of 218 rated works and the public "people who enjoyed X also
+enjoyed Y" posts — matched into the mirror by title: **161 works matched from 291 offered,
+2,581 tags all with non-zero evidence**. That clears the gate by a wide margin, so the prior
+is live at the configured 0.12 and every response says so (`meta.gravity.applied = true`,
+with the tag and work counts).
+
+The profile is a sidecar (`~/.cache/kindred-rs/owner-profile.json`), rebuilt offline; the
+request path only reads it. A work that does not match is not counted, and the build prints
+`offered` beside `works` so the match rate is checkable rather than implied.
 
 **Interaction with reader feedback (later).** Owner gravity is the prior for
 anonymous readers. A reader with their own profile gets their own gravity instead;

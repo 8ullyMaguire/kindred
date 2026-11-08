@@ -15,6 +15,12 @@ pub struct Engine {
     pub index: Arc<Index>,
     /// Process-wide pool cache; `None` in tests that want a cold build every time.
     cache: Option<Arc<crate::pool_cache::PoolCache>>,
+    /// The owner's taste profile (SPEC §6a), if the sidecar was loaded. `None` means the
+    /// prior cannot apply, and the response says why rather than pretending to lean.
+    profile: Option<Arc<crate::profile::OwnerProfile>>,
+    /// Precomputed tag -> works graph (ROADMAP P2). When present, candidate generation reads
+    /// the 505 MB search snapshot instead of grouping 3.99M rows of the 1.9 GB mirror.
+    graph: Option<Arc<crate::taggraph::TagGraph>>,
 }
 
 #[derive(Debug, Clone)]
@@ -27,6 +33,10 @@ pub struct RecReq {
     pub algo: Option<String>,
     /// `&w.signal=value` overrides, re-normalised by `Tune::with_overrides`.
     pub overrides: std::collections::BTreeMap<String, f64>,
+    /// SPEC §6a owner gravity for THIS request, already resolved by the surface: `Some(0.0)`
+    /// means "this surface must not lean" and says so, `None` means "not a surface that
+    /// ranks". The engine never reads the environment for this — the policy lives at the edge.
+    pub gravity: Option<f64>,
 }
 
 impl RecReq {
@@ -37,7 +47,13 @@ impl RecReq {
             tune,
             algo: None,
             overrides: Default::default(),
+            gravity: None,
         }
+    }
+
+    pub fn with_gravity(mut self, gravity: Option<f64>) -> Self {
+        self.gravity = gravity;
+        self
     }
 
     pub fn with_algo(mut self, algo: Option<String>) -> Self {
@@ -57,13 +73,32 @@ impl Engine {
             corpus,
             index,
             cache: None,
+            profile: None,
+            graph: None,
         }
+    }
+
+    pub fn with_graph(mut self, graph: Option<Arc<crate::taggraph::TagGraph>>) -> Self {
+        self.graph = graph;
+        self
     }
 
     /// Attach the process-wide pool cache. Without it every call rebuilds the
     /// pool, which is correct but pays for the same queries on every algorithm.
     pub fn with_cache(mut self, cache: std::sync::Arc<crate::pool_cache::PoolCache>) -> Self {
         self.cache = Some(cache);
+        self
+    }
+
+    pub fn profile(&self) -> Option<&Arc<crate::profile::OwnerProfile>> {
+        self.profile.as_ref()
+    }
+
+    pub fn with_profile(
+        mut self,
+        profile: Option<std::sync::Arc<crate::profile::OwnerProfile>>,
+    ) -> Self {
+        self.profile = profile;
         self
     }
 
@@ -164,6 +199,26 @@ impl Engine {
                     score += raw * weight;
                 }
             }
+            // SPEC §6a: the prior is a convex blend, not an eighth signal, so `Σw = 1`
+            // survives and the cap (0.30) is meaningful. `taste` is 0 for a candidate with no
+            // profile tag, which pulls it down by exactly g — a pull, not a filter.
+            if let Some(p) = self.profile.as_deref() {
+                if let Some(g) = req.gravity {
+                    if g > 0.0 {
+                        let taste = p.score(&row.tags);
+                        if taste > 0.0 {
+                            components.insert("owner_taste".to_string(), taste);
+                            evidence.push(Evidence {
+                                signal: "owner_taste",
+                                raw: taste,
+                                weight: g,
+                                contribution: taste * g,
+                            });
+                        }
+                        score = (1.0 - g) * score + g * taste;
+                    }
+                }
+            }
             ranked.push((i, score, components, evidence));
         }
 
@@ -241,6 +296,43 @@ impl Engine {
             self.corpus.work(seed)?.and_then(|w| w.summary),
         );
 
+        // SPEC §6a's legibility rule, decided once here so every surface inherits it: the
+        // prior either reports what it used or reports why it did not.
+        let gravity_report: Option<serde_json::Value> = match req.gravity {
+            None => None,
+            Some(g) => match self.profile.as_deref() {
+                None => Some(serde_json::json!({
+                    "applied": false,
+                    "weight": 0.0,
+                    "reason": "no owner profile loaded",
+                })),
+                Some(p) => match p.refusal() {
+                    Some(reason) => Some(serde_json::json!({
+                        "applied": false,
+                        "profile": p.profile,
+                        "requested": g,
+                        "weight": 0.0,
+                        "tags": p.tags.len(),
+                        "evidence_works": p.works,
+                        "reason": reason,
+                    })),
+                    None => {
+                        let applied = g > 0.0;
+                        Some(serde_json::json!({
+                            "applied": applied,
+                            "profile": p.profile,
+                            "weight": if applied { g } else { 0.0 },
+                            "requested": g,
+                            "tags": p.tags.len(),
+                            "evidenced_tags": p.evidenced_tags(),
+                            "evidence_works": p.works,
+                            "reason": if applied { serde_json::Value::Null } else { serde_json::json!("gravity is 0 on this request") },
+                        }))
+                    }
+                },
+            },
+        };
+
         let meta = RecMeta {
             tune: tune.name.clone(),
             weights: tune.weights.clone(),
@@ -256,6 +348,7 @@ impl Engine {
             took_ms: t0.elapsed().as_millis() as u64,
             pool_cached: cache_hit,
             seed,
+            gravity: gravity_report,
         };
 
         phase.log(seed, items.len());
@@ -289,7 +382,24 @@ impl Engine {
     ) -> AppResult<crate::pool_cache::PoolData> {
         let mut degraded: Vec<String> = vec!["embedding".into(), "als".into()];
 
-        let tag_pool = self.corpus.pool_by_tags(rarest, seed, pool_cap as u32)?;
+        // P2: the same question against the precomputed graph when it is available. The
+        // mirror's version grouped the whole `work_tags` table and measured 217 s cold here;
+        // the snapshot answers it from the `tags_name` index.
+        let tag_pool: Vec<(WorkId, u32)> = match self.graph.as_ref().and_then(|g| {
+            let names: Vec<String> = rarest
+                .iter()
+                .filter_map(|t| self.index.tag_name(*t))
+                .map(str::to_string)
+                .collect();
+            if names.is_empty() {
+                None
+            } else {
+                Some(g.works_by_tags(&names, seed, pool_cap))
+            }
+        }) {
+            Some(res) => res?,
+            None => self.corpus.pool_by_tags(rarest, seed, pool_cap as u32)?,
+        };
         let neighbour_votes_all = self.corpus.neighbours(rarest, 25)?;
         let neighbour_tags: Vec<TagId> = neighbour_votes_all
             .iter()

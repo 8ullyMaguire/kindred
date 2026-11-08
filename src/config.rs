@@ -47,6 +47,13 @@ pub struct Config {
     /// Fandom-level verdicts over the freeform vocabulary, precomputed by
     /// `build-fandom-edges` (ROADMAP A7).
     pub fandom_edges: PathBuf,
+    /// The owner's taste profile, built by `build-profile` (SPEC §6a, ROADMAP F5).
+    pub profile: PathBuf,
+    /// How hard discovery leans toward that profile, in 0..=0.30 (SPEC §6a, F2). A value
+    /// above the cap is a startup ERROR rather than a silent clamp: an operator who sets 0.5
+    /// believes the site leans 0.5, and a site that silently leans 0.3 while saying otherwise
+    /// is the dishonesty the cap exists to prevent.
+    pub gravity: f64,
 }
 
 impl Config {
@@ -97,6 +104,11 @@ impl Config {
             lists: env_path("KINDRED_LISTS").unwrap_or_else(crate::lists::default_path),
             fandom_edges: env_path("KINDRED_FANDOM_EDGES")
                 .unwrap_or_else(crate::fandoms::default_path),
+            profile: env_path("KINDRED_PROFILE").unwrap_or_else(crate::profile::default_path),
+            gravity: std::env::var("KINDRED_GRAVITY")
+                .ok()
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .unwrap_or(0.12),
             catalog: env_path("KINDRED_CATALOG").or_else(|| {
                 let p = PathBuf::from("/home/alvaro/kindling-data/harvest-catalog.json");
                 if p.is_file() { Some(p) } else { None }
@@ -123,6 +135,8 @@ impl Config {
                 "--search-db" => cfg.search_db = PathBuf::from(take(&mut i)?),
                 "--lists" => cfg.lists = PathBuf::from(take(&mut i)?),
                 "--fandom-edges" => cfg.fandom_edges = PathBuf::from(take(&mut i)?),
+                "--profile" => cfg.profile = PathBuf::from(take(&mut i)?),
+                "--gravity" => cfg.gravity = take(&mut i)?.parse().unwrap_or(-1.0),
                 "--web-dir" => cfg.web_dir = PathBuf::from(take(&mut i)?),
                 "--mode" => cfg.mode = take(&mut i)?,
                 "--cache" => cfg.cache_file = PathBuf::from(take(&mut i)?),
@@ -161,6 +175,16 @@ impl Config {
         }
         if self.mode != "full" && self.mode != "lite" {
             errors.push(format!("mode must be full or lite, got {:?}", self.mode));
+        }
+        // SPEC §6a: the cap is enforced here, not in the UI, and it is an ERROR rather than a
+        // clamp — an operator who sets 0.5 must not be told "fine" while the site leans 0.30.
+        if !(0.0..=crate::profile::MAX_GRAVITY).contains(&self.gravity) {
+            errors.push(format!(
+                "gravity must be within 0..={} (SPEC §6a caps the owner prior so it stays a lean \
+                 and does not become the ranking), got {}",
+                crate::profile::MAX_GRAVITY,
+                self.gravity
+            ));
         }
         for name in &self.algo_kill {
             if crate::tune::budget_ms(name).is_none() {

@@ -21,6 +21,7 @@ pub mod model;
 pub mod pages;
 pub mod pool_cache;
 pub mod pages_extra;
+pub mod profile;
 pub mod reload;
 pub mod rerank;
 pub mod search_db;
@@ -29,6 +30,7 @@ pub mod signals;
 pub mod sitemap;
 pub mod state;
 pub mod state_db;
+pub mod taggraph;
 pub mod tune;
 
 pub use config::Config;

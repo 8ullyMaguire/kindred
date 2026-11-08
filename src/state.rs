@@ -41,6 +41,11 @@ pub struct AppState {
     /// Fandom-level verdicts over the freeform vocabulary (ROADMAP A7). None means the
     /// neighbours page shows only the co-occurrence half and says nothing about taste.
     pub fandom_edges: Option<Arc<crate::fandoms::Edges>>,
+    /// The owner's taste profile (SPEC §6a). None means the prior cannot apply and every
+    /// response says so instead of leaning invisibly.
+    pub owner_profile: Option<Arc<crate::profile::OwnerProfile>>,
+    /// Precomputed tag -> works graph (ROADMAP P2). None means pools fall back to the mirror.
+    pub tag_graph: Option<Arc<crate::taggraph::TagGraph>>,
     /// AO3's media taxonomy from the harvest catalogue. `None` when absent.
     pub catalog: Option<Arc<crate::catalog::Catalog>>,
     /// Full-mirror tag association. Empty until the first request that needs it:

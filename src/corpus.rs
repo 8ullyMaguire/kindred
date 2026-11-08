@@ -248,6 +248,23 @@ impl Corpus {
         })
     }
 
+    /// Every work's id and title (116,433 rows), for offline matching by `build-profile`.
+    ///
+    /// This exists here rather than in the profile builder because `Corpus` is the mirror's
+    /// only owner: a second struct reading the works table is how two ideas of "the title"
+    /// start to drift.
+    pub fn title_index(&self) -> AppResult<Vec<(WorkId, String)>> {
+        self.with(|c| {
+            let mut st = c.prepare("SELECT id, title FROM works")?;
+            let mut rows = st.query([])?;
+            let mut out: Vec<(WorkId, String)> = Vec::new();
+            while let Some(r) = rows.next()? {
+                out.push((r.get(0)?, r.get(1)?));
+            }
+            Ok(out)
+        })
+    }
+
     pub fn tags_for_work(&self, id: WorkId) -> AppResult<Vec<TagRef>> {
         let rows = self.with(|c| {
             let mut stmt = c.prepare(

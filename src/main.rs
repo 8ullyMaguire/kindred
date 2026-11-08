@@ -332,6 +332,76 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if cmd == "build-profile" {
+        // SPEC §6a F5: the owner's taste profile, built from the owner's own reading list.
+        // Titles are matched into the mirror; a work that does not match is not counted, and
+        // `offered` vs `works` prints the shortfall.
+        let mut rest: Vec<String> = Vec::new();
+        let mut out: Option<std::path::PathBuf> = None;
+        let mut name: Option<String> = None;
+        let mut files: Vec<std::path::PathBuf> = Vec::new();
+        let mut i = 1;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--out" => {
+                    out = args.get(i + 1).map(std::path::PathBuf::from);
+                    i += 2;
+                }
+                "--name" => {
+                    name = args.get(i + 1).cloned();
+                    i += 2;
+                }
+                "--from" => {
+                    if let Some(f) = args.get(i + 1) {
+                        files.push(std::path::PathBuf::from(f));
+                    }
+                    i += 2;
+                }
+                other => {
+                    rest.push(other.to_string());
+                    i += 1;
+                }
+            }
+        }
+        let cfg = kindred_rs::config::Config::from_args(&rest)?;
+        if files.is_empty() {
+            anyhow::bail!("build-profile needs at least one --from <reading-list file>");
+        }
+        let out = out.unwrap_or_else(kindred_rs::profile::default_path);
+        let name = name
+            .or_else(|| std::env::var("KINDRED_OWNER").ok())
+            .unwrap_or_else(|| "owner".to_string());
+        let corpus = kindred_rs::corpus::Corpus::open(&cfg.corpus, 2)?;
+        let sources: Vec<(std::path::PathBuf, kindred_rs::profile::Source)> = files
+            .into_iter()
+            .map(|f| {
+                let kind = kindred_rs::profile::source_kind(&f);
+                (f, kind)
+            })
+            .collect();
+        let t0 = std::time::Instant::now();
+        let profile = kindred_rs::profile::build(&corpus, &name, &sources)?;
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&out, serde_json::to_vec_pretty(&profile)?)?;
+        println!(
+            "profile {}: {} works matched from {} offered, {} tags ({} evidenced), mirror {}, written to {} in {:.1} s",
+            profile.profile,
+            profile.works,
+            profile.offered,
+            profile.tags.len(),
+            profile.evidenced_tags(),
+            profile.mirror,
+            out.display(),
+            t0.elapsed().as_secs_f64()
+        );
+        if let Some(why) = profile.refusal() {
+            println!("  BELOW THE SPEC 6a GATE: {why}");
+        }
+        return Ok(());
+    }
+
     if cmd == "build-fandom-edges" {
         // ROADMAP A7: roll the freeform-tag layer up to a fandom-level verdict. 2,716 fandoms
         // by ~1,500 head freeforms is a build-time quantity; the page reads the sidecar.
@@ -505,10 +575,40 @@ fn main() -> anyhow::Result<()> {
             None
         }
     };
+    let owner_profile = match kindred_rs::profile::OwnerProfile::load(&cfg.profile) {
+        Ok(p) => {
+            tracing::info!(
+                path = %cfg.profile.display(),
+                profile = %p.profile,
+                tags = p.tags.len(),
+                evidenced = p.evidenced_tags(),
+                works = p.works,
+                clears_gate = p.clears_gate(),
+                "owner profile loaded"
+            );
+            Some(Arc::new(p))
+        }
+        Err(e) => {
+            tracing::info!(
+                path = %cfg.profile.display(),
+                why = %e,
+                "no owner profile; gravity cannot apply and every response will say so"
+            );
+            None
+        }
+    };
+    if let Some(p) = owner_profile.as_deref() {
+        if let Some(why) = p.refusal() {
+            tracing::warn!(why = %why, gravity_env = cfg.gravity, "owner profile below the SPEC 6a gate; gravity is forced to 0");
+        }
+    }
+    let tag_graph = kindred_rs::taggraph::open(&cfg.search_db).map(Arc::new);
     let state = Arc::new(kindred_rs::AppState {
         corpus: corpus.clone(),
         lists: lists.map(Arc::new),
         fandom_edges,
+        owner_profile,
+        tag_graph,
         index: RwLock::new(None),
         ready: AtomicBool::new(false),
         started: Instant::now(),

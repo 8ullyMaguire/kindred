@@ -96,7 +96,8 @@ fn engine(state: &AppState) -> AppResult<Engine> {
     // reusable by an API call on the same seed, and vice versa.
     Ok(Engine::new(state.corpus.clone(), index)
         .with_cache(state.pool_cache.clone())
-        .with_profile(state.owner_profile.clone()))
+        .with_profile(state.owner_profile.clone())
+        .with_graph(state.tag_graph.clone()))
 }
 
 // ---------------------------------------------------------------- health

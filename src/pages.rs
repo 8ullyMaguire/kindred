@@ -44,9 +44,38 @@ where
         .map_err(|e| AppError::Internal(format!("worker join: {e}")))?
 }
 
+/// SPEC §6a: how hard THIS request may lean toward the owner's taste.
+///
+/// The policy lives here, at the edge, so the engine never reads the environment and a
+/// surface cannot invent its own ceiling. `None` raw means "use the configured value";
+/// `Some("0")` is the documented way for a reader to see the neutral ranking.
+pub(crate) fn resolve_gravity(state: &AppState, raw: &Option<String>) -> AppResult<f64> {
+    let Some(text) = raw else {
+        return Ok(state.cfg.gravity);
+    };
+    let g: f64 = text.trim().parse().map_err(|_| {
+        AppError::BadRequest(format!(
+            "gravity must be a number in 0..={}, got {:?}",
+            crate::profile::MAX_GRAVITY,
+            text
+        ))
+    })?;
+    if !(0.0..=crate::profile::MAX_GRAVITY).contains(&g) {
+        return Err(AppError::BadRequest(format!(
+            "gravity {g} is outside 0..={} (SPEC §6a: above the cap the prior stops being a \
+             lean and becomes the ranking)",
+            crate::profile::MAX_GRAVITY
+        )));
+    }
+    Ok(g)
+}
+
 pub(crate) fn engine(state: &AppState) -> AppResult<Engine> {
     let index = state.index().ok_or(AppError::Warming)?;
-    Ok(Engine::new(state.corpus.clone(), index).with_cache(state.pool_cache.clone()))
+    Ok(Engine::new(state.corpus.clone(), index)
+        .with_cache(state.pool_cache.clone())
+        .with_profile(state.owner_profile.clone())
+        .with_graph(state.tag_graph.clone()))
 }
 
 // ------------------------------------------------------------------ pages
@@ -287,6 +316,12 @@ async fn work_page(
     }
     let algo = q.get("algo").map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
     let overrides = crate::tune::parse_overrides(q.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    // SPEC §6a: a work page is a discovery surface, so it leans by the configured amount
+    // unless the reader asks otherwise with &gravity=.
+    let gravity = match resolve_gravity(&state, &q.get("gravity").cloned()) {
+        Ok(g) => g,
+        Err(e) => return error_page(&state, e),
+    };
     // Two steps, because they have different deadlines. The card is a row lookup; the
     // recommendation is a pool build, measured at 40-120 s cold and over 240 s when the
     // disk is busy (the backup drill saturates it). A page that waits four minutes for a
@@ -312,6 +347,7 @@ async fn work_page(
             eng.recommend(
                 id,
                 &RecReq::new(10, s.cfg.pool_cap as usize, s.cfg.tune.clone())
+                    .with_gravity(Some(gravity))
                     .with_algo(algo.clone())
                     .with_overrides(overrides.clone()),
             )
@@ -363,6 +399,7 @@ async fn work_page(
                 esc(&card.title),
                 esc(&card.authors.join(", "))
             );
+            ssr.push_str(&gravity_sentence(&boot["meta"]));
             ssr.push_str(&format!("<p class=\"datetime\">{}</p>", esc(&card.updated)));
             ssr.push_str("<h3>More like this</h3>");
             match boot["recommendations"].as_array() {
@@ -423,6 +460,10 @@ async fn recommend_page(
     }
     let n: usize = q.get("n").and_then(|v| v.parse().ok()).unwrap_or(20);
     let tune = q.get("tune").cloned().unwrap_or_else(|| state.cfg.tune.clone());
+    let gravity = match resolve_gravity(&state, &q.get("gravity").cloned()) {
+        Ok(g) => g,
+        Err(e) => return error_page(&state, e),
+    };
     // ?algo= names a weight profile; &w.* overrides individual weights. Both are
     // echoed in meta so a shared link is a reproducible experiment.
     let algo = q.get("algo").map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
@@ -436,6 +477,7 @@ async fn recommend_page(
         let rec = eng.recommend(
             id,
             &RecReq::new(n.min(s.cfg.max_results as usize), s.cfg.pool_cap as usize, tune)
+                .with_gravity(Some(gravity))
                 .with_algo(algo)
                 .with_overrides(overrides),
         )?;
@@ -460,10 +502,13 @@ async fn recommend_page(
 
     match payload {
         Ok(boot) => {
-            let ssr = boot["items"]
-                .as_array()
-                .map(|cards| cards_to_ssr(cards, "Recommended"))
-                .unwrap_or_default();
+            let mut ssr = gravity_sentence(&boot["meta"]);
+            ssr.push_str(
+                &boot["items"]
+                    .as_array()
+                    .map(|cards| cards_to_ssr(cards, "Recommended"))
+                    .unwrap_or_default(),
+            );
             page_charge(&state, &headers);
             render(&state, "Recommendations — Kindred", &boot, &ssr)
         }
@@ -725,6 +770,34 @@ pub(crate) fn render(state: &Arc<AppState>, title: &str, boot: &Value, ssr: &str
     // Pages carry a live recommendation; never let a proxy serve yesterday's.
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     resp
+}
+
+/// SPEC §6a: a prior that is invisible is a rigged recommendation presented as an objective
+/// one. Where gravity applied, the page says so in words and offers the way out.
+pub(crate) fn gravity_sentence(meta: &Value) -> String {
+    let Some(g) = meta.get("gravity") else {
+        return String::new();
+    };
+    let applied = g.get("applied").and_then(|v| v.as_bool()).unwrap_or(false);
+    let weight = g.get("weight").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    if applied {
+        let tags = g.get("tags").and_then(|v| v.as_u64()).unwrap_or(0);
+        let works = g.get("evidence_works").and_then(|v| v.as_u64()).unwrap_or(0);
+        format!(
+            "<p class=\"note gravity\" data-gravity=\"applied\">Ranked with a lean of {weight:.2} \
+             toward the site owner's taste — a profile of {tags} tags from {works} works they read. \
+             <a href=\"?gravity=0\">Show the neutral ranking</a>.</p>"
+        )
+    } else {
+        let reason = g
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("no owner profile");
+        format!(
+            "<p class=\"note gravity\" data-gravity=\"off\">No owner lean on this ranking: {}</p>",
+            esc(reason)
+        )
+    }
 }
 
 pub(crate) fn cards_to_ssr(cards: &[Value], heading: &str) -> String {
