@@ -25,7 +25,7 @@ pub struct PageMeta {
 ///
 /// Returned as paths so the sitemap generator and the robots policy cannot drift: one
 /// list, two readers.
-pub const INDEXABLE_PATHS: [&str; 8] = [
+pub const INDEXABLE_PATHS: [&str; 9] = [
     "/",
     "/about",
     "/fandoms",
@@ -34,6 +34,9 @@ pub const INDEXABLE_PATHS: [&str; 8] = [
     "/underrated",
     "/surprise",
     "/mirror",
+    // R23: one page that changes once a day and is identical for every visitor — the only
+    // computed surface whose address is stable enough to be worth a crawler's visit.
+    "/today",
 ];
 
 /// robots for a path. This is the whole policy: anything not indexable is `noindex`.

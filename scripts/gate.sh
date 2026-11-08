@@ -295,6 +295,43 @@ else
 fi
 
 # W7: load test with the rule stated in the script, not after the numbers.
+# R23: today's pick is the SAME work for every visitor, and it names its own evidence.
+t1=$(body "$BASE/today")
+tid1=$(printf '%s' "$t1" | grep -oE 'id="work_[0-9]+"' | head -1 | sed 's/[^0-9]//g')
+t2=$(body "$BASE/today")
+tid2=$(printf '%s' "$t2" | grep -oE 'id="work_[0-9]+"' | head -1 | sed 's/[^0-9]//g')
+if [ -n "${tid1:-}" ] && [ "$tid1" = "$tid2" ]; then
+  ok "R23: /today is deterministic for the day (work $tid1, two fetches agree)"
+else
+  bad "R23: /today answered ${tid1:-nothing} then ${tid2:-nothing} — not deterministic"
+fi
+if printf '%s' "$t1" | # the apostrophe arrives HTML-escaped, so match any short gap rather than one character
+  grep -qE 'data-today>Today.{0,8}s pick for [0-9]{4}-[0-9]{2}-[0-9]{2} \(mirror [0-9]{4}-[0-9]{2}-[0-9]{2}@[0-9]+\)'; then
+  ok "R23: /today states the date and the mirror version in its own HTML"
+else
+  bad "R23: /today does not state its date and mirror version"
+fi
+cache_hdr=$(curl -s -D - -o /dev/null --max-time 30 "$BASE/today" | grep -i '^cache-control:')
+case "$cache_hdr" in
+  *max-age=*) ok "R23: /today is cacheable ($(printf '%s' "$cache_hdr" | tr -d '\r'))" ;;
+  *) bad "R23: /today sends no Cache-Control max-age" ;;
+esac
+
+# R24: read the room prints three medians for a real fandom, and refuses an unknown one by
+# name rather than printing zeros — a median of nothing is not 0, it is "no works".
+room=$(body "$BASE/room?fandom=Naruto")
+if printf '%s' "$room" | grep -qE 'data-room>[0-9,]+ works tagged .*Naruto.*median one is [0-9,]+ words, [0-9,]+ kudos, [0-9,]+ hits'; then
+  ok "R24: /room names the works and the three medians ($(printf '%s' "$room" | grep -oE 'median one is [0-9,]+ words' | head -1))"
+else
+  bad "R24: /room did not print its median sentence"
+fi
+room_bad=$(body "$BASE/room?fandom=NoSuchFandomZZZ")
+if printf '%s' "$room_bad" | grep -q 'No work in this mirror is tagged'; then
+  ok "R24: /room refuses an unknown fandom by name instead of printing zeros"
+else
+  bad "R24: /room printed something for a fandom that does not exist"
+fi
+
 # R19: WCAG 2.1 AA, the half a machine can decide. The audit lives in its own script so a
 # reader can run it alone; the gate reports its assertion count rather than "a11y ok".
 a11y=$(bash "$(dirname "$0")/a11y.sh" "$BASE" 2>&1)

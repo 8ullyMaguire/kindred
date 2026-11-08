@@ -3,6 +3,48 @@
 2026-11-07 (evening). `docs/ROADMAP.md` holds the P1 parity table, the cutover
 record, and the archive criterion.
 
+## 2026-11-08, later: the daily pick and the room (R23, R24)
+
+**What shipped.** Two computed surfaces, both answered from data that already exists and
+neither of them needing an account:
+
+- **`/today`** — one work, the same for every visitor, chosen by
+  `FNV(mirror_version|YYYY-MM-DD)` and then walked forward up to 64 steps until a work with
+  50+ kudos is found. Deterministic by construction, so it is cacheable (`Cache-Control:
+  public, max-age=1800`) and shareable; the date and the mirror version are printed in the
+  page's own HTML (`data-today`) because they are the page's whole claim. It is the ninth
+  `INDEXABLE_PATHS` entry.
+- **`/room?fandom=X`** — the median work of a fandom: three medians (words, kudos, hits)
+  from the search snapshot via `LIMIT 1 OFFSET count/2`, plus the work nearest them. On
+  Naruto: **50 works, 16,065 words / 157 kudos / 10,523 hits**, answered in 2 ms. Unknown
+  fandom is refused by name, not with zeros.
+
+**Why the pick is a hash and not a random number.** A random pick cannot be asserted: the
+gate would have to accept "some work appeared". `FNV(mirror|date)` is a pure function of two
+things the page already prints, so the check is `fetch, fetch, same id` — which is exactly
+what a reader shares when they post the link.
+
+**Why "read the room" is medians and not an average.** The mirror's distributions are
+long-tailed in every column; one 900k-word epic moves an average by tens of thousands of
+words and describes nobody. The median is the "average page" a reader actually lands on, and
+the third piece — the work nearest the medians — is the one you can click.
+
+**The draft that was parked.** Both handlers existed in `stash@{0}` from the checkpoint
+before this one, unwired. This pass wired them, made the notes server-rendered (`data-room`,
+`data-today`) so a reader without JavaScript sees the same sentence the gate asserts, and
+fixed the escaping assumptions in the gate regexes — the apostrophe in "Today&#39;s" and the
+`&quot;Naruto&quot;` in the note are HTML entities, so a one-character wildcard does not
+match them.
+
+**Measured.**
+
+```
+curl -s http://127.0.0.1:8030/today   -> work_27360562 twice, "2026-11-08", "2026-06-26@116433"
+curl -sD- -o/dev/null .../today       -> cache-control: public, max-age=1800
+curl -s .../room?fandom=Naruto        -> 50 works, median 16065 words / 157 kudos / 10523 hits (2 ms)
+curl -s .../room?fandom=NoSuchFandomZZZ -> "No work in this mirror is tagged ..."
+```
+
 ## 2026-11-08: a session the reader can steer, and an audit that can fail
 
 **What shipped in this session.** Three items from the mission list, each with the gate

@@ -23,6 +23,8 @@ pub fn router() -> Router<SharedState> {
         .route("/disagree", get(disagree_page))
         .route("/underrated", get(underrated_page))
         .route("/surprise", get(surprise_page))
+        .route("/today", get(today_page))
+        .route("/room", get(room_page))
         .route("/path/{id}", get(path_page))
         .route("/path", get(path_form))
         .route("/author", get(author_page))
@@ -877,6 +879,213 @@ async fn surprise_page(
                 .map(|c| cards_to_ssr(c, "Your surprise"))
                 .unwrap_or_default();
             render(&state, "Surprise — Kindred", &boot, &format!("{form}{cards}"))
+        }
+        Err(e) => error_page(&state, e),
+    }
+}
+
+// ------------------------------------------------------------------ today (R23)
+
+/// A pick that is the same for every visitor on the same day, and changes when the mirror
+/// does. No state, no account, no cookie: the date and the snapshot version ARE the seed,
+/// so the page is shareable and cacheable and the gate can assert it is stable.
+async fn today_page(State(state): State<SharedState>) -> Response {
+    let payload = blocking(state.clone(), move |s| {
+        let index = s.index().ok_or(AppError::Warming)?;
+        let day = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() / 86_400)
+            .unwrap_or(0);
+        let (y, m, d) = crate::model::civil_from_days(day as i64);
+        let seed = format!("{}|{y:04}-{m:02}-{d:02}", index.mirror_version);
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in seed.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+        // Walk from the hash until a work with enough kudos to recommend; the walk is
+        // deterministic, so two visitors at 14:00 and 15:00 see the same work.
+        let n = index.works.len().max(1);
+        let mut chosen = None;
+        for step in 0..64u64 {
+            let i = ((h.wrapping_add(step)) % n as u64) as usize;
+            let w = &index.works[i];
+            if w.kudos < 50 {
+                continue;
+            }
+            chosen = Some(w.id);
+            break;
+        }
+        let mut boot = list_boot(
+            "today",
+            "Today's pick",
+            "The same work for everyone today, chosen from the date and this mirror's \
+             version. Tomorrow it is a different one.",
+        );
+        boot["day"] = json!(format!("{y:04}-{m:02}-{d:02}"));
+        boot["mirror"] = json!(index.mirror_version);
+        if let Some(id) = chosen {
+            let works = s.corpus.works_by_ids(&[id])?;
+            boot["cards"] = json!(cards_from(&s.corpus, &works)?);
+            boot["seed"] = json!(format!("ao3_work:{id}"));
+        } else {
+            boot["note"] = json!("No well-kudosed work was found for this seed; the mirror \
+                                  may be nearly empty.");
+        }
+        Ok(boot)
+    })
+    .await;
+
+    match payload {
+        Ok(boot) => {
+            let cards = boot["cards"]
+                .as_array()
+                .map(|c| cards_to_ssr(c, "Today's pick"))
+                .unwrap_or_default();
+            // Visible without JavaScript, and visible to the gate: the date and the mirror
+            // are the whole claim of this page, so they cannot live only in the boot JSON.
+            let stamp = format!(
+                "<p class=\"note\" data-today>{}</p>",
+                esc(&format!(
+                    "Today's pick for {} (mirror {}): the same work for every visitor until midnight, then a different one.",
+                    boot["day"].as_str().unwrap_or(""),
+                    boot["mirror"].as_str().unwrap_or("")
+                ))
+            );
+            let mut resp = render(
+                &state,
+                "Today's pick — Kindred",
+                &boot,
+                &format!("{stamp}{cards}"),
+            );
+            // Identical for every visitor until midnight: say so, so a cache may keep it.
+            resp.headers_mut().insert(
+                axum::http::header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("public, max-age=1800"),
+            );
+            resp
+        }
+        Err(e) => error_page(&state, e),
+    }
+}
+
+// ------------------------------------------------------------------ read the room (R24)
+
+/// The median work of a fandom: what you would find on an average page of it.
+///
+/// "Is this fandom for me" is a question about the middle of a distribution, and the
+/// middle is exactly what a top-10-by-kudos page cannot show. Three medians (words, kudos,
+/// hits) and the work nearest them, from the search snapshot: one indexed pass per column.
+async fn room_page(
+    State(state): State<SharedState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let fandom = q.get("fandom").cloned().unwrap_or_default();
+    let payload = blocking(state.clone(), move |s| {
+        let index = s.index().ok_or(AppError::Warming)?;
+        let mut boot = list_boot(
+            "room",
+            "Read the room",
+            "The median work of a fandom: how long it is, how much it is kudosed. A top-ten \
+             list tells you what is famous; the median tells you what the fandom is like.",
+        );
+        boot["fandom"] = json!(fandom);
+        if fandom.trim().is_empty() {
+            boot["note"] = json!("Name a fandom: /room?fandom=Naruto");
+            return Ok(boot);
+        }
+        if !crate::search_db::available(&s.cfg.search_db) {
+            boot["note"] = json!(format!(
+                "Reading a fandom's middle needs the search snapshot, and there is none at {}.",
+                s.cfg.search_db.display()
+            ));
+            return Ok(boot);
+        }
+        let conn = rusqlite::Connection::open_with_flags(
+            &s.cfg.search_db,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(|e| AppError::Internal(format!("opening search db: {e}")))?;
+        let sql = "SELECT COUNT(*),
+                          (SELECT word_count FROM works w2 JOIN tags t2 ON t2.work_id = w2.id
+                            WHERE t2.name = ?1 COLLATE NOCASE AND t2.kind IN ('fandom','fandoms')
+                            ORDER BY w2.word_count LIMIT 1
+                            OFFSET (SELECT COUNT(*) FROM works w3 JOIN tags t3 ON t3.work_id = w3.id
+                                     WHERE t3.name = ?1 COLLATE NOCASE AND t3.kind IN ('fandom','fandoms')) / 2),
+                          (SELECT kudos FROM works w4 JOIN tags t4 ON t4.work_id = w4.id
+                            WHERE t4.name = ?1 COLLATE NOCASE AND t4.kind IN ('fandom','fandoms')
+                            ORDER BY w4.kudos LIMIT 1
+                            OFFSET (SELECT COUNT(*) FROM works w5 JOIN tags t5 ON t5.work_id = w5.id
+                                     WHERE t5.name = ?1 COLLATE NOCASE AND t5.kind IN ('fandom','fandoms')) / 2),
+                          (SELECT hits FROM works w6 JOIN tags t6 ON t6.work_id = w6.id
+                            WHERE t6.name = ?1 COLLATE NOCASE AND t6.kind IN ('fandom','fandoms')
+                            ORDER BY w6.hits LIMIT 1
+                            OFFSET (SELECT COUNT(*) FROM works w7 JOIN tags t7 ON t7.work_id = w7.id
+                                     WHERE t7.name = ?1 COLLATE NOCASE AND t7.kind IN ('fandom','fandoms')) / 2)
+                   FROM works w JOIN tags t ON t.work_id = w.id
+                  WHERE t.name = ?1 COLLATE NOCASE AND t.kind IN ('fandom','fandoms')";
+        let (n, med_words, med_kudos, med_hits): (i64, Option<i64>, Option<i64>, Option<i64>) =
+            conn.query_row(sql, [fandom.trim()], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .unwrap_or((0, None, None, None));
+        if n == 0 {
+            boot["note"] = json!(format!(
+                "No work in this mirror is tagged \"{}\". Try /media for the names it knows.",
+                fandom.trim()
+            ));
+            return Ok(boot);
+        }
+        // The work closest to the medians: the "average page" of this fandom, not its star.
+        let closest: Option<i64> = conn
+            .query_row(
+                "SELECT w.id FROM works w JOIN tags t ON t.work_id = w.id
+                  WHERE t.name = ?1 COLLATE NOCASE AND t.kind IN ('fandom','fandoms')
+                  ORDER BY ABS(w.word_count - ?2) + 100 * ABS(w.kudos - ?3)
+                  LIMIT 1",
+                rusqlite::params![fandom.trim(), med_words.unwrap_or(0), med_kudos.unwrap_or(0)],
+                |r| r.get(0),
+            )
+            .ok();
+        boot["works"] = json!(n);
+        boot["median"] = json!({
+            "words": med_words.unwrap_or(0),
+            "kudos": med_kudos.unwrap_or(0),
+            "hits": med_hits.unwrap_or(0),
+        });
+        boot["note"] = json!(format!(
+            "{n} works tagged \"{}\". The median one is {} words, {} kudos, {} hits.",
+            fandom.trim(),
+            med_words.unwrap_or(0),
+            med_kudos.unwrap_or(0),
+            med_hits.unwrap_or(0)
+        ));
+        if let Some(id) = closest {
+            let works = s.corpus.works_by_ids(&[id])?;
+            boot["cards"] = json!(cards_from(&s.corpus, &works)?);
+        }
+        let _ = index;
+        Ok(boot)
+    })
+    .await;
+
+    match payload {
+        Ok(boot) => {
+            let cards = boot["cards"]
+                .as_array()
+                .map(|c| cards_to_ssr(c, "The median work"))
+                .unwrap_or_default();
+            // The median sentence IS the page; it must not depend on hydration.
+            let note = boot["note"]
+                .as_str()
+                .map(|n| format!("<p class=\"note\" data-room>{}</p>", esc(n)))
+                .unwrap_or_default();
+            render(
+                &state,
+                "Read the room — Kindred",
+                &boot,
+                &format!("{note}{cards}"),
+            )
         }
         Err(e) => error_page(&state, e),
     }
