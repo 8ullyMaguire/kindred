@@ -35,6 +35,23 @@ pub struct Counts {
 }
 
 impl Corpus {
+    /// `max(last_updated)@count`, the snapshot's own name.
+    ///
+    /// The index builds the same string from the same two facts; this exists so a build
+    /// step (the sitemap) can name the snapshot without loading the index.
+    pub fn version_string(&self) -> anyhow::Result<String> {
+        let (max, count): (Option<String>, i64) = self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT MAX(last_updated), COUNT(*) FROM works",
+            )?;
+            let row = stmt.query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(row)
+        })?;
+        let raw = max.unwrap_or_else(|| "unknown".into());
+        let date = crate::model::iso_date(&raw).unwrap_or_else(|| raw.replace(' ', "-"));
+        Ok(format!("{date}@{count}"))
+    }
+
     pub fn open(path: &Path, pool: usize) -> anyhow::Result<Self> {
         let pool = pool.max(1);
         let mut conns = Vec::with_capacity(pool);

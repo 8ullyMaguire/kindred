@@ -294,8 +294,69 @@ fi
 hdr=$(curl -s -D - -o /dev/null --max-time 60 "$BASE/api/v1/health")
 hasi "$hdr" 'x-kindred-mirror-version' && ok "R12: mirror version header on every response" || bad "R12: no mirror version header"
 has "$hdr" 'content-security-policy' && ok "security headers present" || bad "security headers missing"
+# R2 + R13: the policy of SPEC §6d, asserted page by page. The old check asserted the
+# site-wide noindex, which is the thing that contradicted R2 and has been removed.
 home=$(body "$BASE/")
-has "$home" 'name="robots" content="noindex"' && ok "R13: pages are noindex (site-wide, which also blocks the SEO goals)" || bad "R13: no robots meta"
+has "$home" 'name="robots" content="index,follow"' && ok "R2: / is indexable" || bad "R2: / is not index,follow"
+work_id=$(curl -s --max-time 20 "$BASE/api/v1/search?q=coffee&limit=1" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["works"][0]["id"])' 2>/dev/null)
+[ -n "${work_id:-}" ] || work_id=30788489
+work_html=$(body "$BASE/works/${work_id:-30788489}")
+has "$work_html" 'name="robots" content="noindex,follow"' \
+  && ok "R13: a mirrored work page is noindex,follow" \
+  || bad "R13: the work page does not carry noindex,follow"
+has "$work_html" 'property="og:title"' && has "$work_html" 'property="og:type" content="article"' \
+  && ok "R2: the work page has Open Graph title and type" \
+  || bad "R2: the work page has no Open Graph title/type"
+if printf '%s' "$work_html" | grep -qE 'og:description" content="[^"]*[0-9]+ words'; then
+  ok "R2: the work page description names the word count"
+else
+  bad "R2: the work page description does not name the word count"
+fi
+has "$work_html" "twitter:card" && ok "R2: the work page has a Twitter card" || bad "R2: no twitter card"
+if printf '%s' "$work_html" | grep -q "rel=\"canonical\" href=\"[^\"]*/works/${work_id:-30788489}\""; then
+  ok "R2: the work page's canonical is its own URL"
+else
+  bad "R2: the work page's canonical is not its own URL"
+fi
+
+# The sitemap must list exactly the indexable set: it parses, every URL answers 200, and
+# no noindex page appears in it.
+sm=$(curl -s --max-time 20 "$BASE/sitemap.xml")
+smres=$(printf '%s' "$sm" | python3 - "$BASE" <<'PY'
+import sys, urllib.request, xml.etree.ElementTree as ET
+base = sys.argv[1]
+raw = sys.stdin.read()
+try:
+    root = ET.fromstring(raw)
+except Exception as e:
+    print(f"parse-failed {e}"); raise SystemExit
+ns = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+locs = [u.find("s:loc", ns).text for u in root.findall("s:url", ns)]
+bad = [l for l in locs if "/works/" in l or "/tags/" in l]
+fail = []
+for loc in locs:
+    path = loc.split("://", 1)[-1].split("/", 1)[-1]
+    url = f"{base}/{path}" if path else f"{base}/"
+    try:
+        with urllib.request.urlopen(url, timeout=60) as r:
+            if r.status != 200:
+                fail.append(f"{loc}->{r.status}")
+    except Exception as e:
+        fail.append(f"{loc}->{e}")
+print(f"urls={len(locs)} bad={len(bad)} fail={len(fail)} {' '.join(fail[:3])}")
+PY
+)
+case "$smres" in
+  *"urls="*" bad=0 fail=0"*) ok "R2: sitemap.xml parses, lists $(( $(printf '%s' "$smres" | sed -E 's/.*urls=([0-9]+).*/\1/') )) indexable URLs and every one answers 200" ;;
+  *) bad "R2: sitemap.xml failed ($smres)" ;;
+esac
+
+# CORS: the API answers a cross-origin browser.
+cors_hdr=$(curl -s -D - -o /dev/null --max-time 20 -H 'Origin: https://example.org' "$BASE/api/v1/health")
+hasi "$cors_hdr" 'access-control-allow-origin' \
+  && ok "R2: /api/v1 answers CORS with an allow-origin header" \
+  || bad "R2: /api/v1 has no CORS allow-origin"
 # R8: both budgets are published, and a reader-facing page is not on the API's 120/h.
 lim=$(body "$BASE/api/v1/health")
 has "$lim" '"page_hour"' && has "$lim" '"api_hour"' \

@@ -42,6 +42,23 @@ pub fn router(state: SharedState) -> Router {
         .route("/api/v1/rerank", post(rerank_handler))
         .route("/api/v1/rerank/spec", get(spec_handler));
 
+    // CORS on the API (SPEC §6d): the corpus is public data and a tool that names itself
+    // should be able to read it from another origin. The API is read-only except for
+    // /api/v1/rerank, which takes a spec and computes — no state, no credentials, so an
+    // open origin costs nothing. The mirror version is exposed so a client can see which
+    // snapshot an answer came from.
+    let cors = tower_http::cors::CorsLayer::new()
+        .allow_origin(tower_http::cors::Any)
+        .allow_methods([axum::http::Method::GET, axum::http::Method::POST, axum::http::Method::HEAD])
+        .allow_headers(tower_http::cors::Any)
+        .expose_headers([
+            axum::http::HeaderName::from_static("x-kindred-mirror-version"),
+            axum::http::HeaderName::from_static("etag"),
+            axum::http::HeaderName::from_static("retry-after"),
+        ])
+        .max_age(std::time::Duration::from_secs(3600));
+    let api = api.layer(cors);
+
     api.merge(pages::router(state.clone()))
         .fallback(pages::not_found)
         // Inside compression, so the validator is computed on the unencoded body and
@@ -815,8 +832,16 @@ async fn security_headers(
         .index()
         .map(|i| i.mirror_version.clone())
         .unwrap_or_else(|| "warming".into());
-    if let Ok(v) = HeaderValue::from_str(&mirror) {
-        h.insert("x-kindred-mirror-version", v);
+    match HeaderValue::from_str(&mirror) {
+        Ok(v) => {
+            h.insert("x-kindred-mirror-version", v);
+        }
+        Err(_) => {
+            // A header that cannot be spelled is a header the client does not get, and a
+            // silent absence is how the gate found this. Say so, and still answer.
+            tracing::warn!(version = %mirror, "mirror version is not a legal header value");
+            h.insert("x-kindred-mirror-version", HeaderValue::from_static("unknown"));
+        }
     }
     resp
 }

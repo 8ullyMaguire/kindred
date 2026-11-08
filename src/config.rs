@@ -11,6 +11,10 @@ pub struct Config {
     /// The budget for the HTML surfaces that build pools (`/recommend`, `/works/{id}`).
     /// Separate from the API budget on purpose: a reader clicking through twenty
     /// recommendations is normal, and the API's 120/hour would stop them in six minutes.
+    /// The public origin, used for canonical URLs and the sitemap. From config, not from
+    /// the Host header: a proxy can rewrite a header, and a canonical that points at a
+    /// mirror the site did not choose is worse than none.
+    pub public_base: String,
     pub rate_page_hour: u32,
     pub rate_page_day: u32,
     pub max_results: u32,
@@ -47,6 +51,8 @@ impl Config {
             mode: std::env::var("KINDRED_MODE").unwrap_or_else(|_| "full".into()),
             rate_hour: env_u32("KINDRED_RATE_HOUR", 120)?,
             rate_day: env_u32("KINDRED_RATE_DAY", 1200)?,
+            public_base: std::env::var("KINDRED_PUBLIC_BASE")
+                .unwrap_or_else(|_| "https://kindred.polarisocial.xyz".into()),
             rate_page_hour: env_u32("KINDRED_PAGE_RATE_HOUR", 1200)?,
             rate_page_day: env_u32("KINDRED_PAGE_RATE_DAY", 20000)?,
             max_results: env_u32("KINDRED_MAX_RESULTS", 50)?,
@@ -143,6 +149,12 @@ impl Config {
             errors.push(format!(
                 "max_results ({}) > pool_cap ({}): a client could request more results than the pool holds",
                 self.max_results, self.pool_cap
+            ));
+        }
+        if !self.public_base.starts_with("http") {
+            return Err(anyhow::anyhow!(
+                "public_base {:?} must be an absolute http(s) origin",
+                self.public_base
             ));
         }
         if self.rate_page_hour == 0 || self.rate_page_day == 0 {

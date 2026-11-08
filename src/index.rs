@@ -46,6 +46,16 @@ pub struct Index {
     /// `max(last_updated)` at build time — the fourth half of the cache fingerprint.
     #[serde(default)]
     pub corpus_updated: String,
+    /// `dev:ino:size:mtime:ctime` for the mirror file and its WAL, as one string.
+    ///
+    /// The full fingerprint (`COUNT(*)`, `MAX(id)`, `MAX(last_updated)`) is a scan of a
+    /// 1.9 GB table — measured at 15+ minutes to reach a ready server on a loaded host,
+    /// on every boot. This stamp answers the same question ("did the file change?") from
+    /// `stat`, and if it says no, the cached index is served without touching the mirror.
+    /// If the stamp ever misses a change, the mirror watcher's `PRAGMA data_version` poll
+    /// picks it up within its interval, so a stale boot self-corrects.
+    #[serde(default)]
+    pub corpus_stamp: String,
     pub schema: u32,
 }
 
@@ -66,7 +76,23 @@ impl Index {
     /// fingerprint is (size, count, newest id), and a metadata refresh of an existing
     /// work moves none of them. Serving the cache there would mean a `--refresh` run
     /// that the site never sees.
-    pub fn load_uncached(corpus: &Corpus, cfg: &Config) -> AppResult<Self> {
+    /// Re-spell a cached `mirror_version` in the current format.
+///
+/// The cache is a fact about the corpus, not about this binary, and it outlives a
+/// deployment: an index written before the ISO change carries `26 Jun 2026@116433`, which
+/// is not a legal header value. Rebuilding the whole index to fix a string would cost
+/// minutes of CPU on a host that is already busy, so the string is re-derived from the
+/// same two facts the cache already stores.
+fn normalise_version(index: &mut Index) {
+    let count = index.total_works;
+    index.mirror_version = format!(
+        "{}@{count}",
+        crate::model::iso_date(&index.max_updated)
+            .unwrap_or_else(|| index.max_updated.replace(' ', "-"))
+    );
+}
+
+pub fn load_uncached(corpus: &Corpus, cfg: &Config) -> AppResult<Self> {
         Self::load_inner(corpus, cfg, false)
     }
 
@@ -76,6 +102,30 @@ impl Index {
         // read-only open can move it (WAL shm recovery), which would rebuild for
         // nothing. `last_updated` is there because an ingest that only refreshes an
         // existing work changes nothing else, and that is most of what a harvest does.
+        let stamp = corpus_stamp(corpus);
+        // Fast path: the file has not been touched since the cache was written, so the
+        // cache's own fingerprint is still true and the scan can be skipped.
+        if use_cache {
+            if let Ok(bytes) = std::fs::read(&cfg.cache_file) {
+                if let Ok(mut cached) = serde_json::from_slice::<Index>(&bytes) {
+                    if cached.schema <= CACHE_SCHEMA
+                        && cached.schema >= 2
+                        && !cached.corpus_stamp.is_empty()
+                        && cached.corpus_stamp == stamp
+                    {
+                        cached.rebuild_maps();
+                        Self::normalise_version(&mut cached);
+                        tracing::info!(
+                            cache = %cfg.cache_file.display(),
+                            stamp = %stamp,
+                            "index loaded from cache (mirror untouched, fingerprint scan skipped)"
+                        );
+                        return Ok(cached);
+                    }
+                }
+            }
+        }
+
         let (corpus_len, corpus_works, corpus_max_id, corpus_updated) =
             corpus_fingerprint(corpus)?;
 
@@ -97,6 +147,20 @@ impl Index {
                         && cached.corpus_updated == corpus_updated =>
                 {
                     cached.rebuild_maps();
+                    Self::normalise_version(&mut cached);
+                    // A cache written before the stamp existed cannot take the fast path.
+                    // Now that the fingerprint has just been computed and matched, record
+                    // the stamp so the next boot costs two `stat` calls instead of a scan.
+                    if cached.corpus_stamp != stamp {
+                        cached.corpus_stamp = stamp.clone();
+                        if let Ok(bytes) = serde_json::to_vec(&cached) {
+                            if let Err(e) = std::fs::write(&cfg.cache_file, &bytes) {
+                                tracing::warn!(error = %e, "could not record the corpus stamp");
+                            } else {
+                                tracing::info!("corpus stamp recorded in the index cache");
+                            }
+                        }
+                    }
                     // The pair matrix lives in a binary sidecar, not in the
                     // JSON; load it (or rebuild it) before the index is usable.
                     tracing::info!(cache = %cfg.cache_file.display(), "index loaded from cache");
@@ -108,8 +172,15 @@ impl Index {
         }
         }
 
-        let mut index =
-            Self::build(corpus, cfg, corpus_len, corpus_works, corpus_max_id, corpus_updated)?;
+        let mut index = Self::build(
+            corpus,
+            cfg,
+            corpus_len,
+            corpus_works,
+            corpus_max_id,
+            corpus_updated,
+            stamp,
+        )?;
         index.rebuild_maps();
         if let Some(parent) = cfg.cache_file.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -134,6 +205,7 @@ impl Index {
         corpus_works: u64,
         corpus_max_id: i64,
         corpus_updated: String,
+        corpus_stamp: String,
     ) -> AppResult<Self> {
         let built_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -198,7 +270,16 @@ impl Index {
             })
         })? as u64;
 
-        let mirror_version = format!("{}@{}", max_updated, total_works);
+        // `max_updated` is AO3's display text (`26 Jun 2026`). A space is not legal in a
+    // header value, so the old format silently dropped X-Kindred-Mirror-Version — measured
+    // by the gate as "FAIL no x-kindred-mirror-version" the day the corpus's newest work
+    // carried a display date. ISO, always, and `@count` so two snapshots with the same
+    // newest work are still distinguishable.
+    let mirror_version = format!(
+        "{}@{}",
+        crate::model::iso_date(&max_updated).unwrap_or_else(|| max_updated.replace(' ', "-")),
+        total_works
+    );
 
         Ok(Self {
             works,
@@ -217,6 +298,7 @@ impl Index {
             corpus_works,
             corpus_max_id,
             corpus_updated,
+            corpus_stamp,
             schema: CACHE_SCHEMA,
         })
     }
@@ -375,6 +457,25 @@ impl Index {
         };
         digits.parse::<i64>().ok().filter(|id| self.work(*id).is_some())
     }
+}
+
+/// `dev:ino:size:mtime:ctime` for the mirror and its WAL, concatenated.
+///
+/// Any commit appends to the WAL (size and ctime move); a checkpoint moves the main file's
+/// size or mtime. So "the stamp is the same" means "no writer has touched this database
+/// since the cache was written", which is exactly what the cache validator needs — and it
+/// costs two `stat` calls instead of a 1.9 GB scan.
+fn corpus_stamp(corpus: &Corpus) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let one = |path: &std::path::Path| -> String {
+        match std::fs::metadata(path) {
+            Ok(m) => format!("{}:{}:{}:{}:{}", m.dev(), m.ino(), m.len(), m.mtime(), m.ctime()),
+            Err(_) => "missing".to_string(),
+        }
+    };
+    let db = corpus.path().to_path_buf();
+    let wal = std::path::PathBuf::from(format!("{}-wal", db.display()));
+    format!("{}+{}", one(&db), one(&wal))
 }
 
 fn corpus_fingerprint(corpus: &Corpus) -> AppResult<(u64, u64, i64, String)> {

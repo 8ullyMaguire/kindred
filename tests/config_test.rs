@@ -10,6 +10,7 @@ fn base() -> Config {
         mode: "full".into(),
         rate_hour: 120,
         rate_day: 1200,
+        public_base: "https://kindred.example".to_string(),
         rate_page_hour: 1200,
         rate_page_day: 20000,
         max_results: 50,

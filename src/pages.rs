@@ -29,6 +29,7 @@ pub fn router(_state: SharedState) -> Router<SharedState> {
         .route("/assets/{*path}", get(assets::asset))
         .route("/favicon.svg", get(assets::root_asset))
         .route("/robots.txt", get(robots))
+        .route("/sitemap.xml", get(sitemap))
         .merge(crate::pages_extra::router())
 }
 
@@ -447,10 +448,33 @@ fn redirect(to: String) -> Response {
     resp
 }
 
+/// The build-time sitemap, served as a file.
+///
+/// If it is missing the answer is a 404 with a sentence, not an empty `<urlset>`: an empty
+/// sitemap tells a crawler the site has no pages, which is a worse lie than an absence.
+async fn sitemap(State(state): State<SharedState>) -> Response {
+    let path = state.cfg.web_dir.join("sitemap.xml");
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            let mut resp = (StatusCode::OK, bytes).into_response();
+            resp.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/xml; charset=utf-8"),
+            );
+            resp
+        }
+        Err(_) => (
+            StatusCode::NOT_FOUND,
+            "sitemap.xml has not been generated: run `kindred-rs build-sitemap`\n",
+        )
+            .into_response(),
+    }
+}
+
 async fn robots() -> Response {
     let mut resp = (
         StatusCode::OK,
-        "User-agent: *\nDisallow: /api/\nAllow: /\n",
+        "User-agent: *\nDisallow: /api/\nDisallow: /recommend\nDisallow: /eval\nDisallow: /disagree\nAllow: /\nSitemap: https://kindred.polarisocial.xyz/sitemap.xml\n",
     )
         .into_response();
     resp.headers_mut().insert(
@@ -551,6 +575,16 @@ pub(crate) fn render(state: &Arc<AppState>, title: &str, boot: &Value, ssr: &str
         ssr
     );
     let mut html = shell.replacen(marker, &injection, 1);
+    // Per-page head metadata (SPEC §6d). The shell no longer carries a site-wide
+    // `noindex`: a blanket tag cannot say "index the landing page, not the mirrored work
+    // pages", and that blanket tag is how R13 and R2 contradicted each other for a month.
+    let meta = crate::meta::for_boot(boot, &state.cfg.public_base, title);
+    let head = meta.head_tags(&state.cfg.public_base);
+    if let Some(pos) = html.find("</head>") {
+        html.insert_str(pos, &head);
+    } else {
+        html.insert_str(0, &head);
+    }
     // The title is authoritative from the server so a shared link reads right
     // even before the SPA mounts.
     if let (Some(start), Some(end)) = (html.find("<title>"), html.find("</title>")) {

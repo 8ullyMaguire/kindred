@@ -115,6 +115,10 @@ fn blocks_ssr(blocks: &Value) -> String {
 fn list_boot(route: &str, title: &str, lede: &str) -> Value {
     json!({
         "route": "list",
+        // The path itself, because every computed list shares `route: "list"` and the
+        // findability policy (SPEC §6d) is per path: without this, /media and /leaderboard
+        // were indistinguishable and both fell through to the conservative default.
+        "page": format!("/{route}"),
         "kind": route,
         "title": title,
         "lede": lede,

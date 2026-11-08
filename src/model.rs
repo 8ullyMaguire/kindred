@@ -184,6 +184,44 @@ pub fn parse_ao3_date(raw: &str) -> Option<i64> {
 }
 
 /// Howard Hinnant's days-from-civil, so no date crate is needed.
+/// The civil date for a day count — the inverse of `days_from_civil`.
+///
+/// Needed because the mirror stores AO3's human date (`26 Jun 2026`) while every machine
+/// reader (the sitemap's `lastmod`, the mirror-version header) wants ISO. One conversion,
+/// used by both.
+pub fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// `26 Jun 2026` or `2026-06-26T…` → `2026-06-26`. `None` when the text is not a date,
+/// so a caller can say "unknown" instead of publishing a guess.
+pub fn iso_date(raw: &str) -> Option<String> {
+    if let Some(days) = parse_ao3_date(raw) {
+        let (y, m, d) = civil_from_days(days);
+        return Some(format!("{y:04}-{m:02}-{d:02}"));
+    }
+    let head: String = raw.chars().take(10).collect();
+    let parts: Vec<&str> = head.split('-').collect();
+    if parts.len() == 3
+        && parts[0].len() == 4
+        && parts[1].len() == 2
+        && parts[2].len() == 2
+        && parts.iter().all(|p| p.chars().all(|c| c.is_ascii_digit()))
+    {
+        return Some(head);
+    }
+    None
+}
+
 pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = if y >= 0 { y } else { y - 399 } / 400;
@@ -337,5 +375,28 @@ pub fn rating_class(rating: &str) -> &'static str {
         "mature" => "rating-mature",
         "explicit" => "rating-explicit",
         _ => "rating-notrated",
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    #[test]
+    fn civil_from_days_round_trips_days_from_civil() {
+        for (y, m, d) in [(2026, 6, 26), (1970, 1, 1), (2024, 2, 29), (1999, 12, 31)] {
+            let days = days_from_civil(y, m, d);
+            assert_eq!(civil_from_days(days), (y, m, d), "{y}-{m}-{d}");
+        }
+    }
+
+    #[test]
+    fn a_display_date_and_an_iso_date_both_become_iso() {
+        assert_eq!(iso_date("26 Jun 2026").as_deref(), Some("2026-06-26"));
+        assert_eq!(iso_date("2026-06-26T12:00:00Z").as_deref(), Some("2026-06-26"));
+        // Not a date: say so rather than invent one. This is what kept a space out of the
+        // mirror-version header — a value HeaderValue::from_str silently rejects.
+        assert_eq!(iso_date("unknown"), None);
+        assert_eq!(iso_date(""), None);
     }
 }

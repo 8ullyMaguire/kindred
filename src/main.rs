@@ -220,6 +220,63 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if cmd == "build-sitemap" {
+        // The sitemap is a build artefact: it lists the paths SPEC §6d declares
+        // indexable, and it is regenerated whenever the mirror moves so its `lastmod`
+        // names the snapshot. It is written beside the web root because the server
+        // serves it as a static file and must never build it in a request.
+        let mut rest: Vec<String> = Vec::new();
+        let mut out: Option<std::path::PathBuf> = None;
+        let mut base: Option<String> = None;
+        let mut i = 1;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--out" => {
+                    out = args.get(i + 1).map(std::path::PathBuf::from);
+                    i += 2;
+                }
+                "--base" => {
+                    base = args.get(i + 1).cloned();
+                    i += 2;
+                }
+                other => {
+                    rest.push(other.to_string());
+                    i += 1;
+                }
+            }
+        }
+        let cfg = kindred_rs::config::Config::from_args(&rest)?;
+        let out = out.unwrap_or_else(|| cfg.web_dir.join("sitemap.xml"));
+        let base = base.unwrap_or_else(|| cfg.public_base.clone());
+        // The snapshot's name comes from the index cache the server is already using, not
+        // from a COUNT(*) over the mirror: same fact, 4 m 29 s cheaper. A stale cache
+        // names a stale snapshot, which is true of the sitemap as well.
+        let version = std::fs::read(&cfg.cache_file)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .map(|v| {
+                // `max_updated` + `total_works`, not the cached `mirror_version`: a cache
+                // written before the ISO change stores a string the current format would
+                // not produce, and the two facts are what the format is made of.
+                let max_updated = v
+                    .get("max_updated")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("unknown");
+                let count = v.get("total_works").and_then(|c| c.as_u64()).unwrap_or(0);
+                let date = kindred_rs::model::iso_date(max_updated)
+                    .unwrap_or_else(|| max_updated.replace(' ', "-"));
+                format!("{date}@{count}")
+            })
+            .unwrap_or_else(|| {
+                kindred_rs::corpus::Corpus::open(&cfg.corpus, 2)
+                    .and_then(|c| c.version_string())
+                    .unwrap_or_else(|_| "unknown".to_string())
+            });
+        let n = kindred_rs::sitemap::build(&version, &base, &out)?;
+        println!("sitemap: {n} urls under {base}, written to {}", out.display());
+        return Ok(());
+    }
+
     if cmd == "arena-parity" {
         // W6's hard gate: replay the recorded comparisons and refuse to go further
         // if the ratings do not reproduce. Takes an explicit DB path because this
