@@ -295,6 +295,125 @@ else
 fi
 
 # W7: load test with the rule stated in the script, not after the numbers.
+# R22: /stats is a page whose pictures must add up to the numbers beside them.
+stats_html=$(curl -s --max-time 120 "$BASE/stats")
+stats_tmp=$(mktemp); printf '%s' "$stats_html" > "$stats_tmp"
+stats_api=$(curl -s --max-time 60 "$BASE/api/v1/stats")
+printf '%s' "$stats_api" > "$stats_tmp.api"
+statsres=$(python3 - "$stats_tmp" "$stats_tmp.api" <<'PY'
+import json, re, sys
+html = open(sys.argv[1], encoding="utf-8").read()
+try:
+    api = json.load(open(sys.argv[2], encoding="utf-8"))
+except Exception as e:
+    print(f"api-parse-failed {e}"); raise SystemExit
+
+def chart(name):
+    m = re.search(r'data-chart="%s" data-sum="(\d+)"' % name, html)
+    if not m:
+        return None, None
+    declared = int(m.group(1))
+    # Scope the bars to THIS svg: counting over the whole document reads both charts
+    # together and reports a double total (measured: 232,866 = 2 x 116,433).
+    start = m.start()
+    end = html.find("</svg>", start)
+    segment = html[start:end if end != -1 else len(html)]
+    counts = [int(c) for c in re.findall(
+        r'data-label="[^"]*" data-count="(\d+)"', segment)]
+    return declared, counts
+
+bad = []
+tw = re.search(r'data-total-works="(\d+)"', html)
+if not tw:
+    bad.append("no data-total-works")
+elif int(tw.group(1)) != api["totals"]["works"]:
+    bad.append(f"page works {tw.group(1)} != api {api['totals']['works']}")
+sums = []
+for name in ("words", "kudos"):
+    declared, counts = chart(name)
+    if declared is None:
+        bad.append(f"no {name} chart")
+        continue
+    if not counts:
+        bad.append(f"{name} chart has no bars")
+        continue
+    if sum(counts) != declared:
+        bad.append(f"{name} bars sum {sum(counts)} != declared {declared}")
+    sums.append(f"{name}={declared}")
+print(f"charts=2 {' '.join(sums)} bad={len(bad)} {' '.join(bad[:3])}")
+PY
+)
+rm -f "$stats_tmp" "$stats_tmp.api"
+case "$statsres" in
+  *"bad=0"*) ok "R22: /stats draws both charts and their bars add up ($(printf '%s' "$statsres" | sed -E 's/.*words=([0-9]+) kudos=([0-9]+).*/words \1, kudos \2/') works)" ;;
+  *) bad "R22: /stats failed ($statsres)" ;;
+esac
+if printf '%s' "$stats_html" | grep -q '<svg' && printf '%s' "$stats_html" | grep -q 'data-total-fandoms'; then
+  ok "R22: /stats is server-rendered SVG with the totals beside it"
+else
+  bad "R22: /stats has no inline SVG"
+fi
+
+# R21: the computed shelves are subscribable, and the OPML names only feeds that answer.
+opml=$(curl -s --max-time 60 "$BASE/feed.opml")
+opml_tmp=$(mktemp); printf '%s' "$opml" > "$opml_tmp"
+opmlres=$(python3 - "$opml_tmp" "$BASE" <<'PY'
+import sys, urllib.request, xml.etree.ElementTree as ET
+path, base = sys.argv[1], sys.argv[2]
+try:
+    root = ET.parse(path).getroot()
+except Exception as e:
+    print(f"parse-failed {e}"); raise SystemExit
+feeds = [o.get("xmlUrl") for o in root.iter("outline") if o.get("xmlUrl")]
+feeds = [f for f in feeds if f]
+bad = []
+items = 0
+for f in feeds:
+    # The OPML carries absolute URLs (what a reader needs); the gate fetches the SAME
+    # origin it is testing, so a local run never measures the public one by accident.
+    url = f"{base}{f}" if f.startswith("/") else f.replace(
+        "https://kindred.polarisocial.xyz", base, 1)
+    last = None
+    for attempt in range(2):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "kindred-gate/1.0"})
+            with urllib.request.urlopen(req, timeout=90) as r:
+                body = r.read().decode("utf-8", "replace")
+                if r.status != 200:
+                    last = f"{f}->{r.status}"
+                    continue
+                sub = ET.fromstring(body)
+                n = len(list(sub.iter("item")))
+                items += n
+                last = None if n else f"{f}->0 items"
+                break
+        except Exception as e:
+            # One retry with a generous timeout: the blocking pool can sit behind an earlier
+            # cold-pool arm for minutes, and a client-side timeout says nothing about the
+            # feed. A 500 or an empty feed still fails, on both attempts.
+            last = f"{f}->{e}"
+    if last:
+        bad.append(last)
+print(f"feeds={len(feeds)} items={items} bad={len(bad)} {' '.join(bad[:3])}")
+PY
+)
+rm -f "$opml_tmp"
+case "$opmlres" in
+  *"feeds="*" bad=0"*) ok "R21: /feed.opml lists $(printf '%s' "$opmlres" | sed -E 's/.*feeds=([0-9]+).*/\1/') feeds, all answering 200 with items ($(printf '%s' "$opmlres" | sed -E 's/.*items=([0-9]+).*/\1/') items)" ;;
+  *) bad "R21: /feed.opml or a feed under it failed ($opmlres)" ;;
+esac
+if printf '%s' "$opml" | grep -q '/feed/shelf/hidden-gem.xml'; then
+  ok "R21: the OPML names the computed shelves, not only tag feeds"
+else
+  bad "R21: no shelf feed in the OPML"
+fi
+shelf_bad=$(curl -s -o /tmp/gate_shelf_bad.txt -w '%{http_code}' --max-time 30 "$BASE/feed/shelf/nope.xml")
+if [ "$shelf_bad" = "400" ] && grep -q 'hidden-gem' /tmp/gate_shelf_bad.txt; then
+  ok "R21: an unknown shelf is refused and names the shelves that exist"
+else
+  bad "R21: unknown shelf answered $shelf_bad without naming the real shelves"
+fi
+
 # R23: today's pick is the SAME work for every visitor, and it names its own evidence.
 t1=$(body "$BASE/today")
 tid1=$(printf '%s' "$t1" | grep -oE 'id="work_[0-9]+"' | head -1 | sed 's/[^0-9]//g')

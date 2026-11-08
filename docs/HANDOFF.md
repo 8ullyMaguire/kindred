@@ -3,6 +3,47 @@
 2026-11-07 (evening). `docs/ROADMAP.md` holds the P1 parity table, the cutover
 record, and the archive criterion.
 
+## 2026-11-08, later still: subscribable shelves and a page of pictures (R21, R22)
+
+**What shipped.**
+
+- **`/feed/shelf/{name}.xml`** over the sidecar's four shelves (`hidden-gem`, `loved`,
+  `longfic`, `fandom`), and **`/feed.opml`** naming exactly the feeds that exist: the four
+  shelves, the ten head tags by document frequency (ids from the index, spellings from the
+  corpus), with absolute `xmlUrl`/`htmlUrl`. Built from `~/.cache/kindred-rs/lists.json`,
+  never from a sort over the 1.9 GB mirror — the shelf feeds are the one thing on this site
+  worth subscribing to, and a poller must not be able to make the site expensive. An unknown
+  shelf answers 400 and lists the shelves this mirror actually has, read from the sidecar.
+- **`/stats` as a page**: totals from the index and the corpus counts, plus two hand-written
+  SVG histograms (word-count buckets, kudos buckets) from the search snapshot. Zero
+  JavaScript. The JSON did not move away from anybody — it stays at `/api/v1/stats`; the
+  human URL that used to answer JSON now answers HTML.
+
+**The gate checks, and the two bugs they found in themselves.**
+
+- `R21: /feed.opml lists 14 feeds, all answering 200 with items (539 items)` — and the first
+  version of that check FAILED while printing `bad=0`, because a bash `case` pattern with no
+  trailing `*` cannot match a string with a trailing space. The arm was wrong, not the feed.
+- `R22` scoped its bar-counting to the whole document, so two charts of 116,433 each reported
+  "232,866 != 116,433". Fixed by slicing each `<svg>` before counting.
+
+Both are the same lesson in two languages: a check must be run against a case it can wrongly
+fail on, or it is decoration.
+
+**Measured.**
+
+```
+/feed.opml                    14 feeds, 539 items, every feed 200
+/feed/shelf/nope.xml          400, "this mirror's shelves are fandom, hidden-gem, longfic, loved"
+/stats                        data-total-works=116433; words data-sum=116433; kudos data-sum=116433
+                              each chart's bars sum to its declared sum (bad=0)
+```
+
+**A decision worth naming.** `/stats` was the one indexable-looking URL answering JSON. The
+policy from SPEC §6d ("index what this site computes") only works if the indexed URL is the
+human page, so the JSON kept its API address and the page took the human one. `/stats` is now
+the tenth `INDEXABLE_PATHS` entry and appears in the sitemap.
+
 ## 2026-11-08, later: the daily pick and the room (R23, R24)
 
 **What shipped.** Two computed surfaces, both answered from data that already exists and

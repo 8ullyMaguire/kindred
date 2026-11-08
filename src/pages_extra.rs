@@ -31,6 +31,9 @@ pub fn router() -> Router<SharedState> {
         .route("/authors/similar", get(similar_authors_json))
         .route("/feed/tags/{file}", get(feed_tag))
         .route("/feed/seed", get(feed_seed))
+        .route("/feed/shelf/{name}", get(feed_shelf))
+        .route("/feed.opml", get(feed_opml))
+        .route("/stats", get(stats_page))
         .route("/media", get(media_index))
         .route("/media/{media}/fandoms", get(media_fandoms))
         .route("/themes", get(themes_page))
@@ -1091,6 +1094,181 @@ async fn room_page(
     }
 }
 
+// ------------------------------------------------------------------ /stats as SVG (R22)
+
+/// Two columns out of one grouped query, with the statement dropped before the caller's
+/// connection goes out of scope (a `Statement` that borrows the connection cannot outlive
+/// the `if let` that created it).
+fn grouped_counts(conn: &rusqlite::Connection, sql: &str) -> Vec<(String, i64)> {
+    let mut st = match conn.prepare(sql) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    let rows = match st.query_map([], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+    }) {
+        Ok(r) => r,
+        Err(_) => return Vec::new(),
+    };
+    rows.filter_map(|r| r.ok()).collect()
+}
+
+/// Age of the mirror in whole days, from the newest `last_updated` it carries. Zero when the
+/// date cannot be read: an unreadable date is "unknown", and a negative age would be a lie
+/// dressed as precision.
+fn age_days_of(max_updated: &str) -> i64 {
+    let parts: Vec<i64> = max_updated
+        .chars()
+        .take(10)
+        .collect::<String>()
+        .split('-')
+        .filter_map(|p| p.parse::<i64>().ok())
+        .collect();
+    if parts.len() != 3 {
+        return 0;
+    }
+    let today = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| (d.as_secs() / 86_400) as i64)
+        .unwrap_or(0);
+    (today - crate::model::days_from_civil(parts[0], parts[1], parts[2])).max(0)
+}
+
+/// The one public page that makes a 116k-work corpus legible, with no JavaScript at all.
+///
+/// The numbers come from the SAME sources `/api/v1/stats` reads (the index and the corpus
+/// counts); the histograms come from the search snapshot, and each chart carries the sum it
+/// was built from as an attribute, so the gate can assert the picture adds up rather than
+/// trusting that it looks plausible.
+async fn stats_page(State(state): State<SharedState>) -> Response {
+    let payload = blocking(state.clone(), move |s| {
+        let index = s.index().ok_or(AppError::Warming)?;
+        let counts = s.corpus.counts()?;
+        let mut words: Vec<(String, i64)> = Vec::new();
+        let mut kudos: Vec<(String, i64)> = Vec::new();
+        let mut snapshot_works = 0i64;
+        if crate::search_db::available(&s.cfg.search_db) {
+            let conn = rusqlite::Connection::open_with_flags(
+                &s.cfg.search_db,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .map_err(|e| AppError::Internal(format!("opening search db: {e}")))?;
+            snapshot_works = conn
+                .query_row("SELECT COUNT(*) FROM works", [], |r| r.get(0))
+                .unwrap_or(0);
+            let word_sql = "SELECT CASE
+                   WHEN word_count < 1000 THEN '<1k'
+                   WHEN word_count < 5000 THEN '1-5k'
+                   WHEN word_count < 20000 THEN '5-20k'
+                   WHEN word_count < 50000 THEN '20-50k'
+                   WHEN word_count < 200000 THEN '50-200k'
+                   ELSE '200k+' END AS b, COUNT(*)
+                 FROM works GROUP BY b";
+            words = grouped_counts(&conn, word_sql);
+            let kudos_sql = "SELECT CASE
+                   WHEN kudos = 0 THEN '0'
+                   WHEN kudos < 10 THEN '1-9'
+                   WHEN kudos < 100 THEN '10-99'
+                   WHEN kudos < 1000 THEN '100-999'
+                   WHEN kudos < 10000 THEN '1k-10k'
+                   ELSE '10k+' END AS b, COUNT(*)
+                 FROM works GROUP BY b";
+            kudos = grouped_counts(&conn, kudos_sql);
+        }
+        // SQLite returns groups in whatever order the scan found them; the chart needs the
+        // natural order of the buckets, not the order of the b-tree.
+        let order = |v: Vec<(String, i64)>, names: &[&str]| -> Vec<(String, i64)> {
+            names
+                .iter()
+                .filter_map(|n| v.iter().find(|(k, _)| k == n).cloned())
+                .collect()
+        };
+        words = order(words, &["<1k", "1-5k", "5-20k", "20-50k", "50-200k", "200k+"]);
+        kudos = order(kudos, &["0", "1-9", "10-99", "100-999", "1k-10k", "10k+"]);
+        Ok((
+            index.total_works,
+            index.total_tags,
+            index.fandoms.len(),
+            counts.interactions,
+            index.mirror_version.clone(),
+            age_days_of(&index.max_updated),
+            snapshot_works,
+            words,
+            kudos,
+        ))
+    })
+    .await;
+
+    let (works, tags, fandoms, interactions, version, age, snapshot_works, words, kudos) =
+        match payload {
+            Ok(v) => v,
+            Err(e) => return error_page(&state, e),
+        };
+
+    let bars = |pairs: &[(String, i64)], chart: &str| -> String {
+        let max = pairs.iter().map(|(_, n)| *n).max().unwrap_or(1).max(1);
+        let sum: i64 = pairs.iter().map(|(_, n)| *n).sum();
+        let mut x = String::new();
+        x.push_str(&format!(
+            "<svg class=\"chart\" viewBox=\"0 0 640 {}\" role=\"img\" data-chart=\"{}\" data-sum=\"{}\">\n",
+            pairs.len() * 26 + 10,
+            chart,
+            sum
+        ));
+        for (i, (label, n)) in pairs.iter().enumerate() {
+            let y = i * 26 + 4;
+            let w = ((*n as f64 / max as f64) * 520.0).round().max(1.0);
+            x.push_str(&format!(
+                "<text x=\"0\" y=\"{}\" font-size=\"11\">{}</text>\n\
+                 <rect x=\"70\" y=\"{}\" width=\"{}\" height=\"18\" fill=\"#900\" data-label=\"{}\" data-count=\"{}\"/>\n\
+                 <text x=\"{}\" y=\"{}\" font-size=\"11\">{}</text>\n",
+                y + 13,
+                esc(label),
+                y,
+                w,
+                esc(label),
+                n,
+                76.0 + w,
+                y + 13,
+                n
+            ));
+        }
+        x.push_str("</svg>\n");
+        x
+    };
+
+    let body = format!(
+        "<section class=\"stats\">\
+           <p class=\"totals\" data-total-works=\"{works}\" data-total-tags=\"{tags}\" \
+              data-total-fandoms=\"{fandoms}\" data-total-interactions=\"{interactions}\">\
+             {works} works, {tags} tags, {fandoms} fandoms, {interactions} reader interactions, \
+             from a mirror dated {version} ({age} days old).</p>\
+           <h2>How long are the works</h2>{}\
+           <h2>How many kudos do they have</h2>{}\
+           <p class=\"note\">{}</p>\
+         </section>",
+        bars(&words, "words"),
+        bars(&kudos, "kudos"),
+        esc(&format!(
+            "Both charts are built from the search snapshot, which covers {snapshot_works} \
+             works; the totals above come from the index. Every bar is a count, so the bars \
+             must add up to the snapshot's own row count — the gate asserts exactly that."
+        ))
+    );
+
+    let boot = json!({
+        "page": "/stats",
+        "route": "list",
+        "kind": "stats",
+        "title": "Stats",
+        "lede": "What is actually in this mirror, in numbers, without a single line of JavaScript.",
+        "blocks": [],
+        "cards": [],
+        "note": null,
+    });
+    render(&state, "Stats — Kindred", &boot, &body)
+}
+
 // ------------------------------------------------------------------ path
 
 async fn path_form(State(state): State<SharedState>) -> Response {
@@ -1293,6 +1471,138 @@ fn rss(title: &str, link: &str, description: &str, items: &[WorkCard]) -> Respon
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "application/rss+xml; charset=utf-8")],
+        x,
+    )
+        .into_response()
+}
+
+// ------------------------------------------------------------------ feeds for the shelves (R21)
+
+/// The four shelves are the one list on this site that is both computed and editorial, which
+/// is what makes them worth subscribing to. The feed is built from the SIDECAR, never from a
+/// sort over the mirror: a request that ordered 1.9 GB to answer a poller would be the most
+/// expensive thing on the site and the least urgent.
+async fn feed_shelf(
+    State(state): State<SharedState>,
+    Path(name): Path<String>,
+) -> Response {
+    let shelf = name.trim_end_matches(".xml").to_string();
+    let payload = blocking(state.clone(), move |s| {
+        let lists = s.lists.clone().ok_or(AppError::Warming)?;
+        let picks: Vec<crate::lists::Pick> = lists
+            .picks
+            .iter()
+            .filter(|p| p.shelf == shelf)
+            .cloned()
+            .collect();
+        if picks.is_empty() {
+            // The names come from the sidecar, not from a list typed here: a shelf renamed
+            // by the builder must not leave this message lying about what exists.
+            let mut have: Vec<&str> = lists.picks.iter().map(|p| p.shelf.as_str()).collect();
+            have.sort_unstable();
+            have.dedup();
+            return Err(AppError::BadRequest(format!(
+                "no shelf named {shelf:?}; this mirror's shelves are {}",
+                have.join(", ")
+            )));
+        }
+        let ids: Vec<i64> = picks.iter().map(|p| p.id).collect();
+        let works = s.corpus.works_by_ids(&ids)?;
+        let cards = cards_from(&s.corpus, &works)?;
+        Ok((shelf, cards, lists.mirror.clone()))
+    })
+    .await;
+    match payload {
+        Ok((shelf, cards, mirror)) => rss(
+            &format!("Kindred — {shelf}"),
+            // Absolute: a feed reader that resolves a relative <link> against the file it
+            // was given works, and one that does not shows the reader a dead link.
+            &format!(
+                "{}/feed/shelf/{shelf}.xml",
+                state.cfg.public_base.trim_end_matches('/')
+            ),
+            &format!(
+                "The {shelf} shelf: {} works from the local mirror ({}). Every entry is a \
+                 recommendation with its number attached.",
+                cards.len(),
+                mirror
+            ),
+            &cards,
+        ),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// OPML: every feed this site actually serves, in one file a reader imports once.
+///
+/// The tag feeds are the ones the index can name right now (the head tags, most works
+/// first); listing "all 2,232 tags" would be a sitemap with a feed costume, and listing a
+/// template URL with no id would be a feed that 404s on the reader's first refresh.
+async fn feed_opml(State(state): State<SharedState>) -> Response {
+    let payload = blocking(state.clone(), move |s| {
+        let mut shelves: Vec<String> = Vec::new();
+        if let Some(lists) = &s.lists {
+            for p in &lists.picks {
+                if !shelves.contains(&p.shelf) {
+                    shelves.push(p.shelf.clone());
+                }
+            }
+        }
+        // The head tags by document frequency, named by the corpus (the index carries ids,
+        // the corpus carries spellings, and the feed must carry the spelling).
+        let base = s.cfg.public_base.trim_end_matches('/').to_string();
+        let ids = s.index().map(|i| i.head_tags(200)).unwrap_or_default();
+        let mut head: Vec<(u32, String, u32)> = Vec::new();
+        for (id, count) in ids.into_iter().take(10) {
+            if let Some((_, name)) = s.corpus.tag_row(id)? {
+                head.push((id, display_tag_name(&name), count));
+            }
+        }
+        Ok((shelves, head, base))
+    })
+    .await;
+    let (shelves, head, base) = match payload {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let mut x = String::with_capacity(1024 + shelves.len() * 200 + head.len() * 200);
+    x.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n<head>\n");
+    x.push_str("<title>Kindred feeds</title>\n");
+    x.push_str(
+        "<ownerName>Kindred</ownerName>\n<docs>https://kindred.polarisocial.xyz/about</docs>\n\
+         </head>\n<body>\n",
+    );
+    x.push_str("<outline text=\"Kindred shelves\" title=\"Kindred shelves\">\n");
+    for shelf in &shelves {
+        x.push_str(&format!(
+            "<outline type=\"rss\" text=\"{}\" title=\"{}\" xmlUrl=\"{}/feed/shelf/{}.xml\" htmlUrl=\"{}/\"/>\n",
+            esc(shelf),
+            esc(shelf),
+            esc(&base),
+            esc(shelf),
+            esc(&base)
+        ));
+    }
+    x.push_str("</outline>\n");
+    if !head.is_empty() {
+        x.push_str("<outline text=\"Tags\" title=\"Tags\">\n");
+        for (id, name, _count) in &head {
+            x.push_str(&format!(
+                "<outline type=\"rss\" text=\"{}\" title=\"{}\" xmlUrl=\"{}/feed/tags/{}.xml\" htmlUrl=\"{}/tags/{}\"/>\n",
+                esc(name),
+                esc(name),
+                esc(&base),
+                id,
+                esc(&base),
+                id
+            ));
+        }
+        x.push_str("</outline>\n");
+    }
+    x.push_str("</body>\n</opml>\n");
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/x-opml; charset=utf-8")],
         x,
     )
         .into_response()

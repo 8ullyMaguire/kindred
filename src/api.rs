@@ -29,7 +29,6 @@ pub fn router(state: SharedState) -> Router {
         .route("/api/v1/health", get(health))
         .route("/healthz", get(health))
         .route("/api/v1/stats", get(stats))
-        .route("/stats", get(stats))
         .route("/api/v1/mirror/status", get(mirror_status))
         .route("/api/v1/works", get(works_by_ids))
         .route("/api/v1/works/{id}", get(work))
