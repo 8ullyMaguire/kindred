@@ -28,6 +28,7 @@ pub fn router(state: SharedState) -> Router {
     let api = Router::new()
         .route("/api/v1/health", get(health))
         .route("/healthz", get(health))
+        .route("/api/v1/meta", get(meta))
         .route("/api/v1/stats", get(stats))
         .route("/api/v1/mirror/status", get(mirror_status))
         .route("/api/v1/works", get(works_by_ids))
@@ -93,10 +94,30 @@ fn engine(state: &AppState) -> AppResult<Engine> {
     let index = state.index().ok_or(AppError::Warming)?;
     // One constructor for pages and API alike: a pool built by a page must be
     // reusable by an API call on the same seed, and vice versa.
-    Ok(Engine::new(state.corpus.clone(), index).with_cache(state.pool_cache.clone()))
+    Ok(Engine::new(state.corpus.clone(), index)
+        .with_cache(state.pool_cache.clone())
+        .with_profile(state.owner_profile.clone()))
 }
 
 // ---------------------------------------------------------------- health
+
+/// What this service is, in the estate's shape (M72-05).
+///
+/// Deliberately not folded into `/healthz`: liveness is a boolean a supervisor reads every few seconds, and a
+/// document describing the product is read by a person once. Two readers, two answers, one shape each.
+async fn meta(State(state): State<SharedState>) -> Json<serde_json::Value> {
+    Json(json!({
+        "name": "kindred",
+        "version": state.version,
+        "build": state.version,
+        "api_version": "v1",
+        "environment": state.cfg.mode,
+        // Set on the host (`KINDRED_BASE_URL`); the fallback is the canonical name rather than a private
+        // address, because a wrong public URL in a document is worse than a missing one.
+        "base_url": std::env::var("KINDRED_BASE_URL")
+            .unwrap_or_else(|_| "https://kindred.polarisocial.xyz".to_owned()),
+    }))
+}
 
 async fn health(State(state): State<SharedState>) -> Response {
     let index = state.index();
@@ -108,6 +129,9 @@ async fn health(State(state): State<SharedState>) -> Response {
     let loaded = index.is_some();
     let warm = state.ready.load(Ordering::Relaxed) && loaded;
     let body = json!({
+        // The estate contract's name for "this process is serving" (M72-05). `ok` stays: it is the older
+        // name and the one this product's own gate reads.
+        "status": if loaded { "ok" } else { "degraded" },
         "ok": loaded,
         "index_loaded": loaded,
         "warm": warm,
@@ -166,6 +190,7 @@ async fn health(State(state): State<SharedState>) -> Response {
         let mut resp = (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({
+                "status": "degraded",
                 "ok": false,
                 "index_loaded": false,
                 "warm": false,
@@ -604,7 +629,8 @@ async fn recommend(
         .map(|a| a.trim().to_string())
         .filter(|a| !a.is_empty());
     let overrides = crate::tune::parse_overrides(q.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-    recommend_inner(state, headers, seed_raw, n, pool, tune, algo, overrides).await
+    let gravity_raw = q.get("gravity").cloned();
+    recommend_inner(state, headers, seed_raw, n, pool, tune, algo, overrides, gravity_raw).await
 }
 
 async fn recommend_post(
@@ -641,7 +667,10 @@ async fn recommend_post(
                 .collect()
         })
         .unwrap_or_default();
-    recommend_inner(state, headers, seed_raw, n, pool, tune, algo, overrides).await
+    let gravity_raw = body
+        .get("gravity")
+        .and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| v.as_f64().map(|f| f.to_string())));
+    recommend_inner(state, headers, seed_raw, n, pool, tune, algo, overrides, gravity_raw).await
 }
 
 async fn recommend_inner(
@@ -653,6 +682,7 @@ async fn recommend_inner(
     tune: String,
     algo: Option<String>,
     overrides: std::collections::BTreeMap<String, f64>,
+    gravity_raw: Option<String>,
 ) -> AppResult<Response> {
     let key = client_key(&headers);
     let limit = state.limiter.check(&key);
@@ -699,13 +729,19 @@ async fn recommend_inner(
     let tune_for_work = tune.clone();
     let algo_for_work = algo.clone();
     let overrides_for_work = overrides.clone();
+    // SPEC §6a: /api/v1/recommend is a discovery surface, and the per-request override is
+    // the documented way to see the neutral ranking (&gravity=0). Out-of-range is a 400 here
+    // for the same reason it is a startup error in config.
+    let gravity = crate::pages::resolve_gravity(&state, &gravity_raw)?;
+    let _ = &gravity_raw;
     let resp = blocking(state.clone(), move |s| {
         let eng = engine(s)?;
         eng.recommend(
             seed,
             &RecReq::new(n, pool, tune_for_work)
                 .with_algo(algo_for_work)
-                .with_overrides(overrides_for_work),
+                .with_overrides(overrides_for_work)
+                .with_gravity(Some(gravity)),
         )
     })
     .await?;
