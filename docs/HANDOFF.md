@@ -32,8 +32,17 @@ BTS↔Fantastic Beasts 0.59, Batman↔Captain America 0.49. Coverage is measured
   The build reported "0 fandoms over 0 head freeforms" in 0.6 s — an empty result is what a
   filter that matches nothing looks like, and nothing in the code objected.
 
-Measured at this checkpoint: gate **156 passed, 0 failed, 2 skipped** local; lib tests **53
-passed** (two new).
+Measured at this checkpoint: gate **156 passed, 0 failed, 2 skipped** local and **157 passed, 0
+failed, 2 skipped** on the public hostname; tests **93 passed, 0 failed** without the ingest
+feature and **101 passed, 0 failed** with it (91/99 before the two new unit tests).
+
+**A test build that did not compile, unnoticed for two commits.** Adding `Config::fandom_edges`
+broke the three integration tests that construct `Config` literally. `cargo test --lib` passed
+(53), and the deployed binary built and ran, so nothing in the normal loop complained — the
+integration tests simply did not compile, and `cargo test` printed no "test result" lines at
+all. The counts above are from the full suite after fixing the three initializers. Lesson for
+the next handoff: `--lib` is not the suite, and a sum of zero "test result" lines is a build
+failure wearing a quiet face.
 
 **One transport lesson, again.** The first public run of these arms reported
 "2 failed" — A9 and A10 — with `urllib.error.HTTPError: HTTP Error 403: Forbidden`: Cloudflare

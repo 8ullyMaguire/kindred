@@ -27,6 +27,7 @@ fn base() -> Config {
         catalog: None,
         work_deadline_secs: 25,
         lists: std::path::PathBuf::from("lists.json"),
+        fandom_edges: std::path::PathBuf::from("/nonexistent/fandom-edges.json"),
         search_db: std::path::PathBuf::from("search.db"),
     }
 }
