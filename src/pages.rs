@@ -315,7 +315,32 @@ async fn work_page(
     let payload: AppResult<serde_json::Value> = Ok(boot);
 
     match payload {
-        Ok(mut boot) => {        Err(e) => error_page(&state, e),
+        Ok(mut boot) => {
+            let card: WorkCard = serde_json::from_value(boot["work"].clone()).unwrap();
+            let mut ssr = format!(
+                "<header class=\"work-page__header\"><h2 class=\"heading\">{}</h2><p class=\"byline\">by {}</p></header>",
+                esc(&card.title),
+                esc(&card.authors.join(", "))
+            );
+            ssr.push_str(&format!("<p class=\"datetime\">{}</p>", esc(&card.updated)));
+            ssr.push_str("<h3>More like this</h3>");
+            match boot["recommendations"].as_array() {
+                Some(items) if !items.is_empty() => ssr.push_str(&cards_to_ssr(items, "")),
+                _ => {
+                    let why = boot["rec_error"]
+                        .as_str()
+                        .unwrap_or("no recommendation was built");
+                    ssr.push_str(&format!(
+                        "<p class=\"notice\">Recommendations are unavailable right now: {}. The work itself is described above.</p>",
+                        esc(why)
+                    ));
+                }
+            }
+            boot["ssr"] = json!(true);
+            page_charge(&state, &headers);
+            render(&state, &format!("{} — Kindred", card.title), &boot, &ssr)
+        }
+        Err(e) => error_page(&state, e),
     }
 }
 

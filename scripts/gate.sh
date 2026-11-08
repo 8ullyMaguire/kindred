@@ -337,13 +337,19 @@ has "$work_html" 'name="robots" content="noindex,follow"' \
 has "$work_html" 'property="og:title"' && has "$work_html" 'property="og:type" content="article"' \
   && ok "R2: the work page has Open Graph title and type" \
   || bad "R2: the work page has no Open Graph title/type"
-if printf '%s' "$work_html" | grep -qE 'og:description" content="[^"]*[0-9]+ words'; then
+# Match against the HEAD only, not the whole body. `printf … | grep -q` exits the reader on
+# the first match, and with `set -o pipefail` the writer's SIGPIPE (141) becomes the
+# pipeline's status — so a 156 KB work page failed this check while a 20 KB one passed, and
+# the failure read as "the description has no word count". The gate's own header warns
+# about exactly this; the meta tags are inside the first 8 KB by construction.
+work_head=${work_html:0:8192}
+if printf '%s' "$work_head" | grep -qE 'og:description" content="[^"]*[0-9]+ words'; then
   ok "R2: the work page description names the word count"
 else
   bad "R2: the work page description does not name the word count"
 fi
 has "$work_html" "twitter:card" && ok "R2: the work page has a Twitter card" || bad "R2: no twitter card"
-if printf '%s' "$work_html" | grep -q "rel=\"canonical\" href=\"[^\"]*/works/${work_id:-30788489}\""; then
+if printf '%s' "$work_head" | grep -q "rel=\"canonical\" href=\"[^\"]*/works/${work_id:-30788489}\""; then
   ok "R2: the work page's canonical is its own URL"
 else
   bad "R2: the work page's canonical is not its own URL"
@@ -373,7 +379,13 @@ for loc in locs:
     path = loc.split("://", 1)[-1].split("/", 1)[-1]
     url = f"{base}/{path}" if path else f"{base}/"
     try:
-        with urllib.request.urlopen(url, timeout=60) as r:
+        # Cloudflare answers 403 to urllib's default User-Agent (measured against
+        # https://kindred.polarisocial.xyz/ : urls=8 fail=8, every one 403). A crawler
+        # sends a UA; so does this probe.
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "kindred-gate/1.0 (+https://kindred.polarisocial.xyz/about)"}
+        )
+        with urllib.request.urlopen(req, timeout=60) as r:
             if r.status != 200:
                 fail.append(f"{loc}->{r.status}")
     except Exception as e:
