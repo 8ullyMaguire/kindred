@@ -3,6 +3,93 @@
 2026-11-07 (evening). `docs/ROADMAP.md` holds the P1 parity table, the cutover
 record, and the archive criterion.
 
+## 2026-11-08: a session the reader can steer, and an audit that can fail
+
+**What shipped in this session.** Three items from the mission list, each with the gate
+check that proves it, and each one started from a defect the previous surface contained.
+
+1. **R8 — the limiter covers the HTML, not only the API** (`ffeecf4`). `/recommend` and
+   `/works/{id}` charge a separate `page:` budget (1200/h, 20000/d,
+   `KINDRED_PAGE_RATE_HOUR`/`_DAY`). `scripts/limit-drill.sh` proves the mechanism on a
+   throwaway instance at budget 3: a 404 does not spend the budget, three pages answer 200,
+   the fourth answers **429 with `Retry-After`** in HTML rather than JSON, and `/recommend`
+   shares the same bucket.
+2. **R3 — constraints the data honours, and a history the reader can forget** (`c7a2509`).
+   `/surprise` compiles `max_words`, `min_words`, `rating`, `complete`, `not_fandom` into
+   the SAME query language the search box speaks and answers them from the search snapshot;
+   `hide=` carries the browser's own list of works already opened. `web/src/lib/session.js`
+   keeps the last 30 in `localStorage`; "Forget my history" is one `removeItem` with no
+   request, so it is true the moment it returns. Measured: `?max_words=5000` returned a
+   4,807-word work; `?hide=<id>` did not return that id.
+3. **R19 — WCAG 2.1 AA, the machine-decidable half, in the gate** (`622e84b`).
+   `scripts/a11y.sh` asserts seven pages (language, one `h1`, a `main` landmark, a working
+   skip link, labelled controls, `alt` text, links with discernible text, a shipped
+   `:focus-visible` rule) plus palette contrast computed from the CSS the server serves.
+   Measured **51 passed, 0 failed**, worst contrast 5.33:1 light / 5.09:1 dark.
+
+**The two defects the audit found, which reading would not have.** `--ink-faint: #777`
+measured **4.48:1** on white — under AA's 4.5 by two hundredths — and is now `#6b6b6b` at
+5.33:1. The surprise form's four controls had no label association in the server-rendered
+copy; both copies now carry `id`/`for` pairs.
+
+**Refused on purpose.** axe-core as the instrument: the gate must run with no network and no
+`node_modules` on this host, axe is not vendored, and an install at gate time is exactly what
+a gate may not depend on. Focus order, traps, live regions and anything needing a rendered
+pixel are named in SPEC §UI as NOT checked. A Chrome for Testing binary does exist at
+`~/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome` (156.0.8078.4), so a
+browser-driven run is a next step that needs only a vendored axe.
+
+**A bug I introduced and fixed in the same session.** `scripts/a11y.sh` first read the page
+inside `python3 - <<'PY'`, so the heredoc became the program and `sys.stdin.read()` was
+always empty — every page failed `lang`, including the ones that have it. Pages now go to a
+temp file. This is the same trap that broke the sitemap check earlier; it is written into
+`gate-and-probe-design` and now into the script itself.
+
+**Measured at this checkpoint.**
+
+```
+cargo test --offline --features ingest   96 passed, 0 failed
+cargo test --offline                     88 passed, 0 failed
+scripts/a11y.sh http://127.0.0.1:8030    51 passed, 0 failed
+gate http://127.0.0.1:8030               133 passed, 0 failed, 2 skipped
+gate https://kindred.polarisocial.xyz    134 passed, 0 failed, 2 skipped
+strings /usr/local/bin/kindred-rs | grep -c rustls    0
+sha256 target/release/kindred-rs == /usr/local/bin/kindred-rs   db84d103…e5816
+```
+
+**State of the deployment.** `kindred-rs` system unit active on 8030, installed binary
+identical (sha256) to `~/kindred-rs-build/target/release/kindred-rs`, web root
+`/home/alvaro/kindred-rs-web` carrying the bundle built in this session. The mirror reloaded
+once during the session and the rebuild took **683 s** (`mirror_reload.last_ms 683390`) —
+the old index answered throughout, which is I4 working, but it is also why a reload is not
+a thing to trigger by hand on this host.
+
+**Parked, deliberately.** `today_page` (R23, deterministic pick from date + mirror version)
+and `room_page` (R24, the median work of a fandom) are drafted in `git stash` as
+`R23/R24 draft: today_page + room_page in src/pages_extra.rs, unwired` — the handlers are
+written, no routes are registered, and **nothing has been built or measured**, which is
+exactly why they are not committed. `git stash show -p stash@{0}` recovers them.
+
+**What is left from the mission list, in the order it should go.**
+
+| row | state |
+| --- | --- |
+| R21 feeds for computed lists + OPML | open — `/feed/tags` and `/feed/seed` exist; a feed over the `lists.json` shelves is the work |
+| R22 `/stats` as server-side SVG | open — cheap credibility, no JavaScript needed |
+| R23 daily pick | drafted in the stash, unwired |
+| R24 "read the room" | drafted in the stash, unwired |
+| I8 version naming under load | open — `mirror_reload` and `X-Kindred-Mirror-Version` exist; the load test and the backup drill still describe one snapshot |
+| B12 per-algorithm budget | open — needs each of the eight algorithms measured under the same warm conditions first |
+| A9/A10, A7 fandoms | open — A9's co-reader numbers exist (12,922 pairs ≥3 shared readers, max 16); A7 needs a pairwise pass over 2,716 fandoms |
+| C2/C3/C7 estate sharing | open — see `docs/SHARED-COMPONENTS.md`; C2 would delete `src/error.rs` |
+| F1–F6 owner gravity | blocked on F5, measured: 35 tags from 3 works, all `evidence = 0` |
+
+**Refusals that still stand and must not be "fixed".** W6 (writer routes answer 410; a
+`--reset` re-rate changes 15 displayed ratings and is a product decision), the `work_authors`
+join (0 rows — `works.authors LIKE` scans 1.5 GB), gravity (inactive until ≥100 evidenced
+tags from ≥20 works), and the arena (16 judged comparisons against a floor of 30 — no
+promotion verdict is possible; say NO VERDICT).
+
 ## 2026-11-07, later: search speaks a language, and it has OR
 
 **What shipped.** `src/searchq.rs` — a total parser for a boolean query grammar (precedence

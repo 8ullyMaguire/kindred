@@ -1,6 +1,6 @@
 # Kindred Rust port — roadmap
 
-Updated 2026-11-07. Idea ids refer to the 273-row brainstorm supplied with the
+Updated 2026-11-08.
 port request and to `~/secondbrain/10-Projects/kindred/BRAINSTORM-2026-11-07-rust-port.md`.
 
 Status values: **built**, **partial**, **open**, **blocked** (with the blocker).
@@ -391,10 +391,10 @@ the Concord row can be found by title.
 | --- | --- | --- |
 | R19 | **WCAG 2.1 AA as a requirement with a CI check** (436-447) | **done for the machine-checkable half, with one fix and one refusal.** `scripts/a11y.sh` asserts seven pages for: `lang`, a `main` landmark, exactly one `h1`, a skip link whose target exists, labelled controls (an id+`for`, an aria-label or a wrapping label), `alt` on every image, links with discernible text, a shipped `:focus-visible` rule, and — computed exactly, because it is arithmetic — the contrast of every palette token the CSS actually ships: **worst 5.33:1** light, 5.09:1 dark. Measured **51 passed, 0 failed**. Two real defects it found and this change fixes: `--ink-faint: #777` on white was **4.48:1** (AA needs 4.5) and is now `#6b6b6b` at 5.33:1, and the surprise form's four controls had no label association. **axe-core is refused as the instrument**: the gate must run with no network and no `node_modules` on this host, axe is not vendored, and an install at gate time is exactly what a gate may not depend on. Not covered, and named in SPEC §UI: focus ORDER, keyboard traps, live regions and anything that needs a rendered pixel — those need a browser, and a browser-driven run on this host is the next step, not a claim. |
 | R20 | 532 zero-click landing: the home page explains *why* each work is there | **done** — see R7; the sentence ships and the gate refuses a page that has links without reasons |
-| R21 | 419-421 feeds for computed lists (hidden gems, daily pick) plus OPML | `/feed/tags` and `/feed/seed` exist; a feed for *computed* lists is what makes a return visit possible without accounts, which is the whole no-login story |
-| R22 | 551-552 `/stats` rendered as server-side SVG | the one public page that makes a 116k-work corpus legible, and it needs no JavaScript at all — the cheapest credibility the site can buy |
-| R23 | 640 daily pick, deterministic from date and corpus version | identical for every visitor, so it is shareable, cacheable and needs no state |
-| R24 | 486 "read the room" — the median work of a fandom | the single query that answers "is this fandom for me", and every input is already indexed |
+| R21 | 419-421 feeds for computed lists (hidden gems, daily pick) plus OPML | **open** — `/feed/tags` and `/feed/seed` exist; a feed for *computed* lists is what makes a return visit possible without accounts, which is the whole no-login story |
+| R22 | 551-552 `/stats` rendered as server-side SVG | **open** — the one public page that makes a 116k-work corpus legible, and it needs no JavaScript at all — the cheapest credibility the site can buy |
+| R23 | 640 daily pick, deterministic from date and corpus version | **drafted, unwired** (`git stash stash@{0}`) — identical for every visitor, so it is shareable, cacheable and needs no state |
+| R24 | 486 "read the room" — the median work of a fandom | **drafted, unwired** (`git stash stash@{0}`) — the single query that answers "is this fandom for me", and every input is already indexed |
 
 The full 409-idea product sweep (plus 21 from this project's brainstorms) is filed as
 features in `concord.polarisocial.xyz/projects/kindred` — see
@@ -432,11 +432,11 @@ refused — with what the work actually is).
 | **A9** opposing works | The co-reader numbers above say the signal exists at the top (12,922 pairs with ≥3 shared readers, max 16); what is missing is the tag-neighbour set per work, which needs the pool cache warmed per seed. Doable in one pass over the cached pools. |
 | **A10** more-like-this, less-like-that | Rank difference of two pools with a negative seed. Mechanical once A9's pool reuse exists; the engine already ranks a pool with arbitrary weights. |
 | **B12** per-algorithm budget and kill switch | Needs the eight algorithms measured under the same warm conditions (W3 measured the *pool*, not each algorithm), then a stated ceiling per algorithm and a config refusal. Measurement first, as always. |
-| **R1** FTS5 search rewrite | The real gap: `Index::search` is a substring match on title/authors in kudos order. FTS5 needs a new table built offline from the mirror (not a new runtime dependency — SQLite already ships FTS5), plus a gate check that a tag-only query returns tag matches. Sized as its own session, not a patch. |
-| **R3** session taste | Client-side only (localStorage), shares the R15 snapshot machinery. |
-| **R4** constrained surprise, **R5** precomputed lists | Both are build-time jobs over the corpus; R5 is the one that makes the home page alive without a seed. |
-| **R8** limiter coverage | `/works/{id}` and the HTML `/recommend` are unguarded while `/api/v1/recommend` is limited. Small, but it changes behaviour under load, so it wants the load test in the same change. |
-| **R19–R24** | WCAG AA with a CI check, landing-page explanations, feeds for computed lists, `/stats`, the daily pick, "read the room". Each is independent; R19 is the one with a compliance edge and should go first. |
+| **R1** FTS5 search rewrite | **done** — `src/searchq.rs` (total boolean grammar) + `src/search_db.rs` (505 MB snapshot, FTS5); gate asserts the language against the live corpus |
+| **R3** session taste | **done** (`c7a2509`) — `localStorage` history in `web/src/lib/session.js`, `/surprise` constraints compiled into the query language; gate asserts the word ceiling, the form and a hidden id |
+| **R4** constrained surprise, **R5** precomputed lists | **done** — `/surprise` constraints (`c7a2509`) and the four shelves in `src/lists.rs` (`03f66f6`) |
+| **R8** limiter coverage | **done** (`ffeecf4`) — separate `page:` budget on `/recommend` and `/works/{id}`; `scripts/limit-drill.sh` proves it at budget 3 |
+| **R19–R24** | **R19 done** (`622e84b`: `scripts/a11y.sh`, 51 assertions, two real defects fixed — `--ink-faint` was 4.48:1, the surprise form had unlabelled controls); **R20 done** (`03f66f6` landing reasons). **Open: R21** feeds over the computed shelves + OPML, **R22** `/stats` as server-side SVG, **R23** daily pick, **R24** "read the room" — R23/R24 have UNWIRED drafts in `git stash stash@{0}`, never built and never measured |
 
 ## P2 — live mirror, from SPEC §6c
 
