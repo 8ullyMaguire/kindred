@@ -3,6 +3,30 @@
 2026-11-07 (evening). `docs/ROADMAP.md` holds the P1 parity table, the cutover
 record, and the archive criterion.
 
+## 2026-11-08, last: the archived product was still running three timers
+
+Before closing the session I checked the host rather than the notes, and the notes were wrong.
+
+`systemctl list-unit-files | grep kindred` on thinkcentre showed the archived Go product's
+units still **enabled** and two of them **active**:
+
+| unit | what it was doing every ~15 min |
+| --- | --- |
+| `kindred-autocrawl.timer` | ran `/usr/local/bin/kindred autocrawl` as user `kindre`, i.e. the old writer, against `/home/alvaro/kindling-data/ao3_metadata.db` — failing with `unable to open database file (14)` because `kindre` cannot read that path. One permission change away from being a **second writer** on the mirror, which is the single thing the archive was supposed to prevent |
+| `kindred-tmp-guard.timer` | ran `/usr/local/sbin/kindred-tmp-guard`, which deletes other users' abandoned files in the shared `/tmp` — "Finished successfully" every 15 minutes, on a /tmp that other projects use |
+| `kindred-arena-batch.timer` | `curl -X POST 127.0.0.1:8019/api/v1/arena/batch` — the port the Go server used and that no longer exists; failed every time |
+
+None of them was producing anything; all three were still scheduled, and the crawler one was
+scheduled against the mirror. Disabled with `systemctl disable --now` (the unit files are kept,
+so re-enabling is one command and the history is not erased). Verified after: `list-timers`
+shows no scheduled run for any of them, system-wide kindred timers = 0, and the only timer left
+is the user unit `kindred-ingest.timer` (next run 2026-11-09 04:40). `kindred-rs` stayed active
+throughout.
+
+The lesson is the same one this project keeps teaching: "the unit was removed" is a claim about
+one unit, not about the product. Check `list-unit-files` and `list-timers`, not the file you
+edited.
+
 ## 2026-11-09 (early): the discovery half of item 6 — A9, A10, A7
 
 The last three doable rows of GOAL-2026-11-08 are shipped, each with a gate arm, in three
