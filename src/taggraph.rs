@@ -35,6 +35,10 @@ const VERSION: u32 = 1;
 
 #[derive(Debug, Default)]
 pub struct TagGraph {
+    /// Read-only connections, lent out and returned. Opening one per call measured 166 s for a
+    /// work page: a pool build makes five calls, and each fresh handle starts with a cold cache
+    /// and claims its own page cache. `search_db` keeps one per thread for the same reason.
+    pool: std::sync::Mutex<Vec<rusqlite::Connection>>,
     /// the search snapshot, for "which works carry these tags"
     snapshot: Option<PathBuf>,
     /// top-`top` neighbours per tag, by co-occurrence, both directions merged
@@ -329,6 +333,59 @@ impl TagGraph {
         Ok(out)
     }
 
+    /// The top works carrying one tag, by kudos — the feed's query, answered from the
+    /// snapshot. Measured on the mirror: a popular tag's feed took 60 s cold, because the
+    /// join plus `ORDER BY kudos` reads and sorts tens of thousands of rows per request.
+    pub fn works_for_tag(
+        &self,
+        tag_id: u32,
+        limit: u32,
+        offset: u32,
+    ) -> AppResult<Vec<crate::model::WorkFull>> {
+        use crate::model::{WorkFull, WorkLite};
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT w.id, w.title, w.authors, w.summary, w.rating, w.word_count, w.hits,
+                        w.kudos, w.bookmarks, w.chapters_text, w.language, w.complete,
+                        w.updated, w.updated_days
+                 FROM tags t JOIN works w ON w.id = t.work_id
+                 WHERE t.tag_id = ?1
+                 ORDER BY w.kudos DESC, w.id ASC
+                 LIMIT ?2 OFFSET ?3",
+            )
+            .map_err(|e| AppError::Internal(format!("tag feed prepare: {}", e)))?;
+        let rows = stmt
+            .query_map(rusqlite::params![tag_id as i64, limit as i64, offset as i64], |r| {
+                let id: i64 = r.get(0)?;
+                Ok(WorkFull {
+                    lite: WorkLite {
+                        id,
+                        title: r.get(1)?,
+                        authors: r.get(2)?,
+                        rating: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                        words: r.get::<_, Option<i64>>(5)?.unwrap_or(0).max(0) as u32,
+                        hits: r.get::<_, Option<i64>>(6)?.unwrap_or(0).max(0) as u32,
+                        kudos: r.get::<_, Option<i64>>(7)?.unwrap_or(0).max(0) as u32,
+                        bookmarks: r.get::<_, Option<i64>>(8)?.unwrap_or(0).max(0) as u32,
+                        chapters: r.get::<_, Option<String>>(9)?.unwrap_or_default(),
+                        language: r.get::<_, Option<String>>(10)?.unwrap_or_default(),
+                        complete: r.get::<_, Option<i64>>(11)?.unwrap_or(0) != 0,
+                        updated: r.get::<_, Option<String>>(12)?.unwrap_or_default(),
+                        updated_days: r.get::<_, Option<i64>>(13)?,
+                    },
+                    summary: r.get::<_, Option<String>>(3)?,
+                    url: format!("https://archiveofourown.org/works/{id}"),
+                })
+            })
+            .map_err(|e| AppError::Internal(format!("tag feed query: {}", e)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| AppError::Internal(format!("tag feed row: {}", e)))?);
+        }
+        Ok(out)
+    }
+
     /// Summaries for a set of works, ascending ids inside each chunk.
     pub fn summaries(
         &self,
@@ -399,18 +456,57 @@ impl TagGraph {
         Ok(out)
     }
 
-    fn conn(&self) -> AppResult<rusqlite::Connection> {
+    /// A read-only connection from the pool; returned when the guard drops.
+    fn conn(&self) -> AppResult<Pooled<'_>> {
         let Some(path) = self.snapshot.as_ref() else {
             return Err(AppError::Internal("tag graph has no snapshot".into()));
         };
-        let conn =
-            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        let reused = self.pool.lock().ok().and_then(|mut p| p.pop());
+        let conn = match reused {
+            Some(c) => c,
+            None => {
+                let c = rusqlite::Connection::open_with_flags(
+                    path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
                 .map_err(|e| AppError::Internal(format!("snapshot: {}", e)))?;
-        conn.execute_batch(
-            "PRAGMA query_only = ON; PRAGMA busy_timeout = 5000; PRAGMA cache_size = -65536;",
-        )
-        .map_err(|e| AppError::Internal(format!("snapshot pragmas: {}", e)))?;
-        Ok(conn)
+                c.execute_batch(
+                    "PRAGMA query_only = ON; PRAGMA busy_timeout = 5000; PRAGMA cache_size = -16384;",
+                )
+                .map_err(|e| AppError::Internal(format!("snapshot pragmas: {}", e)))?;
+                c
+            }
+        };
+        Ok(Pooled {
+            graph: self,
+            conn: Some(conn),
+        })
+    }
+
+}
+
+/// A borrowed connection that goes back to the pool when it drops.
+pub struct Pooled<'a> {
+    graph: &'a TagGraph,
+    conn: Option<rusqlite::Connection>,
+}
+
+impl std::ops::Deref for Pooled<'_> {
+    type Target = rusqlite::Connection;
+    fn deref(&self) -> &rusqlite::Connection {
+        self.conn.as_ref().expect("pooled connection used after drop")
+    }
+}
+
+impl Drop for Pooled<'_> {
+    fn drop(&mut self) {
+        if let Some(c) = self.conn.take() {
+            if let Ok(mut pool) = self.graph.pool.lock() {
+                if pool.len() < 8 {
+                    pool.push(c);
+                }
+            }
+        }
     }
 }
 
@@ -464,6 +560,7 @@ pub fn build_from_corpus(
         neighbours.insert(tag, list);
     }
     Ok(TagGraph {
+        pool: std::sync::Mutex::new(Vec::new()),
         snapshot: None,
         neighbours,
         top,

@@ -2018,7 +2018,16 @@ async fn feed_tag(State(state): State<SharedState>, Path(file): Path<String>) ->
             .tag_row(id)?
             .map(|(_, n)| display_tag_name(&n))
             .unwrap_or_else(|| format!("tag {id}"));
-        let works = s.corpus.works_by_tag(id, 50, 0)?;
+        let works = match s.tag_graph.as_ref() {
+            Some(g) => match g.works_for_tag(id, 50, 0) {
+                Ok(w) => w,
+                Err(e) => {
+                    tracing::warn!(why = %e, "snapshot tag feed failed; reading the mirror");
+                    s.corpus.works_by_tag(id, 50, 0)?
+                }
+            },
+            None => s.corpus.works_by_tag(id, 50, 0)?,
+        };
         let cards = cards_from(&s.corpus, &works)?;
         Ok((name, cards))
     })
