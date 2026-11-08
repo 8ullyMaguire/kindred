@@ -3,6 +3,41 @@
 2026-11-07 (evening). `docs/ROADMAP.md` holds the P1 parity table, the cutover
 record, and the archive criterion.
 
+## 2026-11-08, night: measurement rows closed, and three honest refusals
+
+**Shipped since the last section.** R21 and R22 (one commit — they share
+`src/pages_extra.rs` and `scripts/gate.sh`), I8, and B12. The gate is at **149 passed, 0
+failed, 2 skipped** on `http://127.0.0.1:8030` and **144 passed, 0 failed, 2 skipped** on
+`https://kindred.polarisocial.xyz` (the public run predates B12's four checks). Tests **91
+passed, 0 failed** (88 + three new for the kill switch).
+
+**I8, measured rather than argued.** The load test now records `X-Kindred-Mirror-Version` on
+every response and prints `mirror: 2026-06-26@116433 answered 120/120`; more than one version
+prints "the mirror MOVED during this run" and says the percentiles describe the mix. The
+two-version path is proven by `scripts/version-mix-drill.sh`, which makes a stub flip the
+header mid-run: `mix drill ok: vA=5 vB=3, movement reported, LOAD PASS, exit 0`. Chosen over
+swapping the real mirror, because a reload on this host costs a measured **683 s**.
+
+**B12, measured first.** p50s of six warm page requests per profile: overlap 51 ms, deep-cut
+91, apart 92, together 102, canon 106, shelf 126, fresh 126, serendipity 133. A 2.6x spread, so
+the ceiling is a real quantity. `tune::ALGO_BUDGET_MS` is ~3x each p50; health publishes it;
+every `?algo=` answer carries `budget_ms` and `over_budget`; `KINDRED_ALGO_KILL` disables a
+profile by name; an unknown profile answers 400 with the eight names; a typo in the kill list
+is a startup error.
+
+**Refused, each on a measurement.**
+
+| row | the measurement |
+| --- | --- |
+| C2, C3 (`polaris-core`, `polaris-eval`) | `ls ~/.cargo/registry/cache/*/ | grep -ci polaris` → **0**; no local checkout (`ls -d ~/code-local/rust/polaris* ~/code/rust/polaris*` → **0**); `curl -s -o /dev/null -w '%{http_code}' https://crates.io/api/v1/crates/polaris-core` → **403**. `cargo build --offline` cannot resolve a crate that is neither cached nor reachable |
+| C7 (`polaris-limits`, `polaris-http`) | Extraction is an ESTATE change, not a kindred one: doing it here makes a fourth copy of the limiter instead of removing one. The code is ready to move (both pieces are free of kindred types) |
+| axe-core in the gate | axe IS vendored (`~/code-local/estate/ui/vendor/axe.min.js`, **553,290 bytes**) and Chrome for Testing 156.0.8078.4 is on the host, but there is **no driver**: `node_modules` with playwright/puppeteer exists on neither host, and driving Chrome needs a CDP WebSocket client this repo does not have. What is missing is a driver, not the tool — and the SPEC §UI refusal stands as written until there is one |
+
+**Still open, and not refused** (they are doable; they are simply not done): A9 (opposing works
+from the 12,922 co-reader pairs), A10 (more-like-this / less-like-that as a rank difference of
+two pools — `mode=repel` gives the tag-level half), A7 (rolling freeform edges up to a fandom
+verdict over 2,716 fandoms).
+
 ## 2026-11-08, later still: subscribable shelves and a page of pictures (R21, R22)
 
 **What shipped.**

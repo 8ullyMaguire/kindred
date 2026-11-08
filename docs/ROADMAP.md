@@ -490,12 +490,13 @@ are the kindred-side rows, ordered by what unblocks the live mirror first.
 | id | row | donor | note |
 | --- | --- | --- | --- |
 | C1 | use ficnexus's `crates/scrapers` AO3 parser for ingest | ficnexus | two parsers of one archive drift silently; kindred passes a metadata-only mode. **This is the highest-value sharing in the estate** |
-| C2 | adopt `polaris-core` for the `/api/v1` error envelope and cursor paging | polaris-core 0.2.0 | kindred's `src/error.rs` is already the same shape; adopting is a delete |
+| C2 | adopt `polaris-core` for the `/api/v1` error envelope and cursor paging | polaris-core 0.2.0 | **refused, measured.** No `polaris-*` crate exists in the local cargo registry cache (`ls ~/.cargo/registry/cache/*/ | grep -ci polaris` → **0**), there is no local checkout (`ls -d ~/code-local/rust/polaris* ~/code/rust/polaris*` → **0**; `~/code/go/polaris` is the Go project), and crates.io answers **403** from this host, so `cargo build --offline` cannot resolve it. Adopting it needs a vendored copy or a path dependency; neither exists. `src/error.rs` stays, and it is already the same shape |
+| C3 | kindred's `eval.rs` calls `polaris-eval` for recall@k, and contributes the paired bootstrap + NO-VERDICT rule back | polaris-eval | **refused, same measurement as C2** — no crate, no checkout, registry 403. The paired bootstrap and the NO-VERDICT rule already live in `src/eval.rs` and are the thing that would be contributed |
 | C3 | kindred's `eval.rs` calls `polaris-eval` for recall@k, and contributes the paired bootstrap + NO-VERDICT rule back | polaris-eval | the estate then has one decision rule instead of one per product |
 | C4 | extract `polaris-assoc` (lift, NPMI, G², shrinkage, under-powered) | kindred | pure functions over counts; tests move verbatim, as `polaris-eval` moved out of darkhold |
 | C5 | extract `polaris-rank` (MMR + declarative weight profiles) | kindred | profiles stay data (JSON) and stay mirrored in each frontend for parity |
 | C6 | extract `polaris-rating` (Glicko-2, pinned to Glickman's example) | kindred | darkhold's vote store is the consumer; kindred's remains refused (W6) |
-| C7 | extract `polaris-limits` and `polaris-http` (token bucket; weak ETag + security headers) | ficnexus, kindred | the two smallest and most duplicated pieces |
+| C7 | extract `polaris-limits` and `polaris-http` (token bucket; weak ETag + security headers) | ficnexus, kindred | **refused as an in-repo action.** Extraction is an ESTATE change: the crate has to be created once and consumed by three products. Doing it from kindred's repository alone would produce a fourth copy of the limiter rather than remove one — the opposite of the row's purpose. The code is ready to move (`src/limiter` logic + `weak_etag`/`security_headers` in `src/api.rs`, both free of kindred types) and the move needs a decision about which repository owns the workspace |
 | C8 | `@polaris/ui` from darkhold's Svelte components | darkhold | start with `ClampedText` + `Combobox`; per-site palettes stay (ADR 0002) |
 
 The dependency budget is part of the design: kindred links `serde`/`axum`-shaped
