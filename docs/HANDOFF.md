@@ -8,8 +8,8 @@ record, and the archive criterion.
 **Shipped since the last section.** R21 and R22 (one commit — they share
 `src/pages_extra.rs` and `scripts/gate.sh`), I8, and B12. The gate is at **149 passed, 0
 failed, 2 skipped** on `http://127.0.0.1:8030` and **144 passed, 0 failed, 2 skipped** on
-`https://kindred.polarisocial.xyz` (the public run predates B12's four checks). Tests **91
-passed, 0 failed** (88 + three new for the kill switch).
+`https://kindred.polarisocial.xyz` (the public run predates B12's four checks). Tests **91 passed, 0 failed** without the ingest feature and **99 passed, 0 failed** with it
+(88/96 before, plus three for the kill switch).
 
 **I8, measured rather than argued.** The load test now records `X-Kindred-Mirror-Version` on
 every response and prints `mirror: 2026-06-26@116433 answered 120/120`; more than one version
