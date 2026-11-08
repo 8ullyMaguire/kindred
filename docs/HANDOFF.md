@@ -59,6 +59,7 @@ is measured rather than mysterious:
 | after gravity landed | **160 passed, 1 failed, 2 skipped** | the one failure was the F2 arm calling `--port` where the binary has `--listen`; it passes standalone after the fix |
 | after that fix | 92 passed, **73 failed**, 2 skipped | mass 503s — see below |
 | after the P2 pass (HEAD cd31417) | **160 passed, 1 failed, 2 skipped** | R21: three tag feeds timed out cold on the public hostname; all three answer 200 in <0.5 s on retry |
+| after the snapshot pool (HEAD 8c1ec39) | **161 passed, 0 failed, 2 skipped** | cold `/recommend` 217 s → 11.3 s, so no arm times out any more |
 | mid-run sample | R24, A9, load test failing | A9 and R24 **pass when warm** (both re-checked by hand); the load test was a real bug, now fixed (`bad` grew a fourth field in I8 and the report unpacked three) |
 
 The 73 failures are the host saturating, not a behaviour regression: every seed the gate touches
