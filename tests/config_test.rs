@@ -24,6 +24,7 @@ fn base() -> Config {
         cache_file: PathBuf::from("/tmp/kindred-test-cache.json"),
         state_db: None,
         catalog: None,
+        work_deadline_secs: 25,
         search_db: std::path::PathBuf::from("search.db"),
     }
 }

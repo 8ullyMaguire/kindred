@@ -24,7 +24,7 @@ if [ -z "$PORT" ]; then
   # which says nothing about the rate limiter. Binding is the only honest test.
   PORT=$(python3 - <<'PY'
 import socket
-for p in range(8060, 8080):
+for p in range(8100, 8200):
     s = socket.socket()
     try:
         s.bind(("127.0.0.1", p))
@@ -37,7 +37,7 @@ for p in range(8060, 8080):
 PY
 )
 fi
-[ -n "${PORT:-}" ] || { echo "FAIL: no free port in 8060-8079"; exit 1; }
+[ -n "${PORT:-}" ] || { echo "FAIL: no free port in 8100-8199"; exit 1; }
 
 BIN="${KINDRED_BIN:-/usr/local/bin/kindred-rs}"
 WEB_DIR="${KINDRED_WEB_DIR:-/home/alvaro/kindred-rs-web}"
@@ -92,9 +92,23 @@ else
   fail=1
 fi
 
-# 1-3: three successes (the budget), each charged.
-for i in 1 2 3; do
-  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 "$BASE/works/$work")
+# The budget is 3. One request warms the pool (a cold build on a loaded host is measured
+# in MINUTES, not seconds, and an un-warmed request makes every later assertion a
+# measurement of the host), then the remaining two are the budget, then the next is 429.
+warm=$(curl -s -o /dev/null -w '%{http_code}' --max-time 600 "$BASE/works/$work")
+if [ "$warm" = "200" ]; then
+  say "ok   the first work page answers 200 (cold pool build, budget 1 of 3 spent)"
+else
+  say "FAIL the warming work page answered $warm"
+  if ! kill -0 "$pid" 2>/dev/null; then
+    say "FAIL: the throwaway instance exited; its log follows"
+    tail -5 "$LOGDIR/out.log" | sed 's/^/      /'
+  fi
+  fail=1
+fi
+
+for i in 2 3; do
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 120 "$BASE/works/$work")
   [ "$code" = "200" ] || { say "FAIL: success $i answered $code, expected 200"; fail=1; }
 done
 
@@ -103,7 +117,7 @@ hdr=$(curl -s -D - -o "$LOGDIR/fourth.html" -w '\n%{http_code}' --max-time 60 "$
 code=$(printf '%s' "$hdr" | tail -1)
 status_hdr=$(printf '%s' "$hdr" | tr -d '\r' | grep -i '^retry-after:' | head -1)
 if [ "$code" = "429" ]; then
-  say "ok   4th work page in the window is 429"
+  say "ok   the 4th work page in the window is 429 (budget 3, all spent)"
 else
   say "FAIL the 4th work page answered $code, expected 429"
   fail=1

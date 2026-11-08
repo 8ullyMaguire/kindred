@@ -15,6 +15,9 @@ pub struct Config {
     /// the Host header: a proxy can rewrite a header, and a canonical that points at a
     /// mirror the site did not choose is worse than none.
     pub public_base: String,
+    /// How long a work page waits for its recommendation before serving the work alone.
+    /// Measured: 40-120 s cold on this host, >240 s while a 1.9 GB copy is running.
+    pub work_deadline_secs: u64,
     pub rate_page_hour: u32,
     pub rate_page_day: u32,
     pub max_results: u32,
@@ -53,6 +56,7 @@ impl Config {
             rate_day: env_u32("KINDRED_RATE_DAY", 1200)?,
             public_base: std::env::var("KINDRED_PUBLIC_BASE")
                 .unwrap_or_else(|_| "https://kindred.polarisocial.xyz".into()),
+            work_deadline_secs: env_u32("KINDRED_WORK_DEADLINE_SECS", 25)? as u64,
             rate_page_hour: env_u32("KINDRED_PAGE_RATE_HOUR", 1200)?,
             rate_page_day: env_u32("KINDRED_PAGE_RATE_DAY", 20000)?,
             max_results: env_u32("KINDRED_MAX_RESULTS", 50)?,

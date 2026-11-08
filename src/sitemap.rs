@@ -18,7 +18,7 @@ use std::path::Path;
 /// of 1.9 GB — measured at 4 minutes and 29 seconds on a busy host, for a file that
 /// changes only when the mirror does. Reading the snapshot's own name from the index
 /// cache is the same fact in a second.
-pub fn build(version: &str, base: &str, out: &Path) -> Result<usize> {
+pub fn render(version: &str, base: &str) -> Result<String> {
     let base = base.trim_end_matches('/');
     // The mirror's version is `max(last_updated)@count`, the same string the index
     // advertises and the X-Kindred-Mirror-Version header carries — one definition, so a
@@ -47,7 +47,12 @@ pub fn build(version: &str, base: &str, out: &Path) -> Result<usize> {
         xml.push_str("</url>\n");
     }
     xml.push_str("</urlset>\n");
+    Ok(xml)
+}
 
+/// Write the same document `render` produces.
+pub fn build(version: &str, base: &str, out: &Path) -> Result<usize> {
+    let xml = render(version, base)?;
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir).ok();
     }

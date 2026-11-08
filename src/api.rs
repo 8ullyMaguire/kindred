@@ -95,10 +95,17 @@ fn engine(state: &AppState) -> AppResult<Engine> {
 
 async fn health(State(state): State<SharedState>) -> Response {
     let index = state.index();
-    let ready = state.ready.load(Ordering::Relaxed) && index.is_some();
+    // Ready means "the corpus is answerable", not "a recommendation is already warm".
+    // Conflating the two put the site into a 503 for 15+ minutes after every restart on a
+    // loaded host: the warm is a cold pool build, and a cold pool build is exactly what
+    // this host is slow at. The warm is reported separately (`warm`) so a monitoring probe
+    // can tell "serving, first recommend will be slow" from "not loaded".
+    let loaded = index.is_some();
+    let warm = state.ready.load(Ordering::Relaxed) && loaded;
     let body = json!({
-        "ok": ready,
-        "index_loaded": ready,
+        "ok": loaded,
+        "index_loaded": loaded,
+        "warm": warm,
         "version": state.version,
         "uptime_s": state.started.elapsed().as_secs(),
         "mirror_version": index.as_ref().map(|i| i.mirror_version.clone()),
@@ -141,7 +148,7 @@ async fn health(State(state): State<SharedState>) -> Response {
             }))
             .unwrap_or_else(|_| json!(null)),
     });
-    if ready {
+    if loaded {
         (StatusCode::OK, Json(body)).into_response()
     } else {
         let mut resp = (
@@ -149,6 +156,7 @@ async fn health(State(state): State<SharedState>) -> Response {
             Json(json!({
                 "ok": false,
                 "index_loaded": false,
+                "warm": false,
                 "reason": "warming: the corpus index is still loading",
                 "uptime_s": state.started.elapsed().as_secs(),
             })),

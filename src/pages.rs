@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::time::Duration;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -245,42 +246,76 @@ async fn work_page(
     }
     let algo = q.get("algo").map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
     let overrides = crate::tune::parse_overrides(q.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-    let payload = blocking(state.clone(), move |s| {
+    // Two steps, because they have different deadlines. The card is a row lookup; the
+    // recommendation is a pool build, measured at 40-120 s cold and over 240 s when the
+    // disk is busy (the backup drill saturates it). A page that waits four minutes for a
+    // suggestion is a page that has failed, so the recommendation gets a deadline and the
+    // work keeps its own page either way.
+    let card_state = state.clone();
+    let card = match blocking(card_state, move |s| {
         let eng = engine(s)?;
-        let card = eng.card(id)?.ok_or(AppError::WorkNotFound(id))?;
-        let rec = eng.recommend(
-            id,
-            &RecReq::new(10, s.cfg.pool_cap as usize, s.cfg.tune.clone())
-                .with_algo(algo.clone())
-                .with_overrides(overrides.clone()),
-        )?;
-        Ok(json!({
-            "route": "work",
-            "work": card,
-            "recommendations": rec.items,
-            "meta": page_meta(&rec.meta),
-        }))
+        eng.card(id)?.ok_or(AppError::WorkNotFound(id))
     })
+    .await
+    {
+        Ok(c) => c,
+        Err(e) => return error_page(&state, e),
+    };
+
+    let deadline = Duration::from_secs(state.cfg.work_deadline_secs);
+    let rec_state = state.clone();
+    let rec = tokio::time::timeout(
+        deadline,
+        blocking(rec_state, move |s| {
+            let eng = engine(s)?;
+            eng.recommend(
+                id,
+                &RecReq::new(10, s.cfg.pool_cap as usize, s.cfg.tune.clone())
+                    .with_algo(algo.clone())
+                    .with_overrides(overrides.clone()),
+            )
+        }),
+    )
     .await;
 
-    match payload {
-        Ok(mut boot) => {
-            let card: WorkCard = serde_json::from_value(boot["work"].clone()).unwrap();
-            let mut ssr = format!(
-                "<header class=\"work-page__header\"><h2 class=\"heading\">{}</h2><p class=\"byline\">by {}</p></header>",
-                esc(&card.title),
-                esc(&card.authors.join(", "))
-            );
-            ssr.push_str(&format!("<p class=\"datetime\">{}</p>", esc(&card.updated)));
-            ssr.push_str("<h3>More like this</h3>");
-            if let Some(items) = boot["recommendations"].as_array() {
-                ssr.push_str(&cards_to_ssr(items, ""));
-            }
-            boot["ssr"] = json!(true);
-            page_charge(&state, &headers);
-            render(&state, &format!("{} — Kindred", card.title), &boot, &ssr)
+    let (items, meta, rec_error) = match rec {
+        Ok(Ok(rec)) => (rec.items, page_meta(&rec.meta), None),
+        Ok(Err(e)) => {
+            tracing::warn!(work = id, error = %e, "recommendation failed; serving the work without it");
+            (
+                Vec::new(),
+                json!({"degraded": ["recommendation"], "reason": e.to_string()}),
+                Some(e.to_string()),
+            )
         }
-        Err(e) => error_page(&state, e),
+        Err(_) => {
+            tracing::warn!(
+                work = id,
+                deadline_s = state.cfg.work_deadline_secs,
+                "recommendation exceeded its deadline; serving the work without it"
+            );
+            (
+                Vec::new(),
+                json!({"degraded": ["recommendation"], "reason": "deadline"}),
+                Some(format!(
+                    "the recommendation did not finish within {} seconds",
+                    state.cfg.work_deadline_secs
+                )),
+            )
+        }
+    };
+
+    let boot = json!({
+        "route": "work",
+        "work": card,
+        "recommendations": items,
+        "meta": meta,
+        "rec_error": rec_error,
+    });
+    let payload: AppResult<serde_json::Value> = Ok(boot);
+
+    match payload {
+        Ok(mut boot) => {        Err(e) => error_page(&state, e),
     }
 }
 
@@ -463,11 +498,32 @@ async fn sitemap(State(state): State<SharedState>) -> Response {
             );
             resp
         }
-        Err(_) => (
-            StatusCode::NOT_FOUND,
-            "sitemap.xml has not been generated: run `kindred-rs build-sitemap`\n",
-        )
-            .into_response(),
+        // No artefact? Generate it. A sitemap is a list of the pages this build already
+        // knows plus one date, so refusing to serve one because a build step did not run
+        // is a 404 for a document the process can spell. (It also removes the failure the
+        // gate reported as "parse-failed no element found", which was an empty body from
+        // a 404 — the artefact was missing on that host at that moment.)
+        Err(_) => {
+            let version = state
+                .index()
+                .map(|i| i.mirror_version.clone())
+                .unwrap_or_else(|| "unknown".to_string());
+            match crate::sitemap::render(&version, &state.cfg.public_base) {
+                Ok(xml) => {
+                    let mut resp = (StatusCode::OK, xml).into_response();
+                    resp.headers_mut().insert(
+                        header::CONTENT_TYPE,
+                        HeaderValue::from_static("application/xml; charset=utf-8"),
+                    );
+                    resp
+                }
+                Err(_) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "sitemap.xml could not be generated\n",
+                )
+                    .into_response(),
+            }
+        }
     }
 }
 

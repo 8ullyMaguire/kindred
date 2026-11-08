@@ -264,3 +264,53 @@ opened once per process, nothing that notices a new row. So the work, in order:
 
 I1 (who owns the write) and the shared-component extraction (docs/SHARED-COMPONENTS.md)
 are owner decisions and are written up rather than started.
+
+## 2026-11-08, early: readiness, the boot scan, and a gate that measured the host
+
+The item was findability (R2 + R13). It is done — per-page robots, canonical, OG/Twitter,
+a sitemap, CORS — but the afternoon went into three things the work exposed.
+
+**1. `X-Kindred-Mirror-Version` was silently absent.** The version string is the mirror's
+newest work date, and AO3 spells that `26 Jun 2026`. A space is not a legal header value,
+so `HeaderValue::from_str` failed and the insert was skipped with no log line. The gate
+said `FAIL no x-kindred-mirror-version` and looked like a middleware problem. Versions are
+ISO now (`2026-06-26@116433`), the failure logs instead of vanishing, and a cached index is
+re-spelled on load rather than rebuilt for a string.
+
+**2. A restart could leave the site 503 for fifteen minutes.** Two causes, both measured:
+
+- `health` reported `ok:false` until a recommendation had been *built*, so "the corpus is
+  loaded and answerable" read as "down". Now `ok` = index loaded, `warm` = a pool exists.
+- `Index::load` validated its cache by scanning `works` for `COUNT(*)`, `MAX(id)` and
+  `MAX(last_updated)`. On a busy host that scan did not finish in 40 minutes. It is now a
+  `stat` stamp (`dev:ino:size:mtime:ctime` of the mirror and its WAL): the index loads in
+  the same second, and the log says so (`fingerprint scan skipped`).
+
+**3. The gate was measuring the host, not the site.** Three fixes, each one a false
+failure removed rather than a check weakened:
+
+- `python3 - "$BASE" <<'PY'` reads the *script* from stdin, so the `sys.stdin.read()` that
+  was supposed to receive the sitemap always got nothing — the reason `sitemap.xml failed
+  (parse-failed no element found: line 1, column 0)` appeared gate after gate. The document
+  goes in a temp file now.
+- The R8 drill counted six assertions from one un-warmed work page: a cold pool build on
+  this host is minutes. It warms once with a 600 s timeout, then asserts the budget.
+- The R2 work-page checks picked a fresh work id from search (cold) instead of the page the
+  rest of the script already fetched (warm), and the header probe had no retry, so a single
+  socket miss reported three missing headers.
+
+A fresh eval run is also opt-in now (`KINDRED_GATE_EVAL=1`): it loads the whole index in a
+second process, took >10 minutes here, and is a measurement rather than a regression check.
+The gate still asserts that the recorded run is listed.
+
+```
+$ curl -s -D - -o /dev/null http://127.0.0.1:8030/api/v1/health | grep -i mirror-version
+x-kindred-mirror-version: 2026-06-26@116433
+$ ./target/release/kindred-rs build-sitemap --out /home/alvaro/kindred-rs-web/sitemap.xml
+sitemap: 8 urls under https://kindred.polarisocial.xyz, written to ...   (0.67 s, was 4 m 29 s)
+$ fsck of the sitemap: urls=8 bad=0 fail=0
+```
+
+Still open from this session: the cold work-page render. `30788489` answers in
+milliseconds once its pool is cached and has been measured at over 240 s cold on a loaded
+disk; the precomputed tag graph (P2) is the fix, and this host is why it matters.

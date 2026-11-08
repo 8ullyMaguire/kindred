@@ -37,6 +37,7 @@ fn setup(name: &str) -> Engine {
         preflight: true,
         pool_connections: 2,
         cache_file: PathBuf::from(format!("target/fixtures/{name}-cache.json")),
+        work_deadline_secs: 25,
         search_db: std::path::PathBuf::from("/tmp/kindred-test-search.db"),
         state_db: None,
         catalog: None,
