@@ -54,20 +54,48 @@ pub(crate) fn engine(state: &AppState) -> AppResult<Engine> {
 async fn home(State(state): State<SharedState>) -> Response {
     let payload = blocking(state.clone(), move |s| {
         let index = s.index().ok_or(AppError::Warming)?;
-        let top = index.top_works(12);
-        let ids: Vec<i64> = top.iter().map(|w| w.id).collect();
+        // SPEC §7.8: twelve works AND a reason each. The reason comes from the precomputed
+        // shelves when the sidecar exists (ROADMAP R4), and from the index's own counters
+        // when it does not — a landing page that cannot say why is a sort, and a page with
+        // no list at all is worse than a page with a plain one.
+        let mut chosen: Vec<(i64, String)> = Vec::new();
+        if let Some(lists) = &s.lists {
+            for p in lists.show(12) {
+                chosen.push((p.id, p.reason));
+            }
+        }
+        let mut top: Vec<&crate::model::WorkLite> = Vec::new();
+        if chosen.len() < 12 {
+            let have: std::collections::HashSet<i64> = chosen.iter().map(|(id, _)| *id).collect();
+            for w in index.top_works(64) {
+                if chosen.len() >= 12 {
+                    break;
+                }
+                if have.contains(&w.id) {
+                    continue;
+                }
+                chosen.push((w.id, reason_from_counters(w)));
+                top.push(w);
+            }
+        }
+        // One bulk read for whichever works the page will show.
+        let ids: Vec<i64> = chosen.iter().map(|(id, _)| *id).collect();
         let tags = s.corpus.tags_for_works(&ids)?;
         let summaries = s.corpus.summaries(&ids)?;
-        let cards: Vec<WorkCard> = top
-            .iter()
-            .map(|w| {
-                crate::engine::card_from(
-                    w,
-                    tags.get(&w.id).cloned().unwrap_or_default(),
-                    summaries.get(&w.id).cloned().flatten(),
-                )
-            })
-            .collect();
+        let mut cards: Vec<serde_json::Value> = Vec::new();
+        for (id, why) in &chosen {
+            let Some(w) = index.work(*id) else { continue };
+            let card = crate::engine::card_from(
+                w,
+                tags.get(id).cloned().unwrap_or_default(),
+                summaries.get(id).cloned().flatten(),
+            );
+            let mut v = serde_json::to_value(card).unwrap_or(serde_json::Value::Null);
+            if let Some(o) = v.as_object_mut() {
+                o.insert("why".into(), json!(why));
+            }
+            cards.push(v);
+        }
         Ok(json!({
             "route": "home",
             "stats": {
@@ -77,6 +105,7 @@ async fn home(State(state): State<SharedState>) -> Response {
                 "fandoms": index.fandoms.len(),
             },
             "mirror": index.mirror_version,
+            "shelves": s.lists.as_ref().map(|l| l.picks.len()).unwrap_or(0),
             "examples": cards,
         }))
     })
@@ -92,6 +121,18 @@ async fn home(State(state): State<SharedState>) -> Response {
         }
         Err(e) => error_page(&state, e),
     }
+}
+
+/// A sentence for a work chosen by kudos alone, using only counters the index holds.
+/// The shelf names its own caveat: this is "most kudosed", not a recommendation.
+fn reason_from_counters(w: &crate::model::WorkLite) -> String {
+    if w.hits > 0 && w.kudos as f64 / w.hits as f64 > 0.25 {
+        return format!("{} kudos on only {} hits", w.kudos, w.hits);
+    }
+    if w.words >= 150_000 && w.complete {
+        return format!("Longfic: {} words, complete", w.words);
+    }
+    format!("{} kudos, {} bookmarks", w.kudos, w.bookmarks)
 }
 
 async fn search_page(
@@ -692,17 +733,18 @@ pub(crate) fn cards_to_ssr(cards: &[Value], heading: &str) -> String {
         out.push_str(&format!("<h2>{}</h2>", esc(heading)));
     }
     out.push_str("<ul class=\"work index group\">");
-    for card in cards {
-        let Ok(card) = serde_json::from_value::<WorkCard>(card.clone()) else {
+    for value in cards {
+        let Ok(card) = serde_json::from_value::<WorkCard>(value.clone()) else {
             continue;
         };
-        out.push_str(&blurb(&card));
+        let why = value.get("why").and_then(|w| w.as_str()).map(str::to_string);
+        out.push_str(&blurb(&card, why.as_deref()));
     }
     out.push_str("</ul>");
     out
 }
 
-fn blurb(card: &WorkCard) -> String {
+fn blurb(card: &WorkCard, why: Option<&str>) -> String {
     let mut tags = String::new();
     for tag in &card.tags {
         tags.push_str(&format!(
@@ -734,6 +776,11 @@ fn blurb(card: &WorkCard) -> String {
             )
         })
         .unwrap_or_default();
+    // SPEC §7.8: the sentence that says why this work is on the page, with its number.
+    let why_html = why
+        .filter(|w| !w.trim().is_empty())
+        .map(|w| format!("<p class=\"why\">{}</p>", esc(w)))
+        .unwrap_or_default();
     let chapters = if card.chapters.is_empty() {
         String::new()
     } else {
@@ -747,6 +794,7 @@ fn blurb(card: &WorkCard) -> String {
            <div class=\"header module\">\
              <h4 class=\"heading\"><a href=\"/works/{id}\">{title}</a> by <span class=\"byline\">{authors}</span></h4>\
              <h5 class=\"fandoms heading\"><span class=\"landmark\">Fandoms:</span> {fandoms}</h5>\
+             {why_html}\
              <p class=\"datetime\">{updated}</p>\
            </div>\
            <h6 class=\"landmark heading\">Tags</h6>\
@@ -765,6 +813,7 @@ fn blurb(card: &WorkCard) -> String {
         title = esc(&card.title),
         authors = esc(&card.authors.join(", ")),
         fandoms = fandoms,
+        why_html = why_html,
         updated = esc(&card.updated),
         tags = tags,
         summary = summary,

@@ -34,6 +34,10 @@ pub struct AppState {
     /// not configured or not readable: the pages that need it say so instead of
     /// failing the whole server.
     pub state_db: Option<Arc<crate::state_db::StateDb>>,
+    /// The landing page's precomputed shelves (ROADMAP R4). `None` when the sidecar is
+    /// absent: the page then falls back to the index order and says why the work is there
+    /// from the counters the index already holds.
+    pub lists: Option<Arc<crate::lists::Lists>>,
     /// AO3's media taxonomy from the harvest catalogue. `None` when absent.
     pub catalog: Option<Arc<crate::catalog::Catalog>>,
     /// Full-mirror tag association. Empty until the first request that needs it:

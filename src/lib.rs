@@ -13,6 +13,7 @@ pub mod glicko;
 #[cfg(feature = "ingest")]
 pub mod ingest;
 pub mod index;
+pub mod lists;
 pub mod mmr;
 pub mod meta;
 pub mod model;

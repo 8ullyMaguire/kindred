@@ -220,6 +220,61 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if cmd == "build-lists" {
+        // The landing page's shelves (ROADMAP R4). Every query here is a full pass over
+        // `works` or `work_tags`, which is why it is a build subcommand and not a request:
+        // the page reads the JSON it writes, and each pick carries the sentence it will
+        // print with the number in it.
+        let mut rest: Vec<String> = Vec::new();
+        let mut out: Option<std::path::PathBuf> = None;
+        let mut per: usize = 8;
+        let mut i = 1;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--out" => {
+                    out = args.get(i + 1).map(std::path::PathBuf::from);
+                    i += 2;
+                }
+                "--per-shelf" => {
+                    per = args
+                        .get(i + 1)
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(8)
+                        .max(3);
+                    i += 2;
+                }
+                other => {
+                    rest.push(other.to_string());
+                    i += 1;
+                }
+            }
+        }
+        let cfg = kindred_rs::config::Config::from_args(&rest)?;
+        let out = out.unwrap_or_else(|| cfg.lists.clone());
+        // From the search snapshot, never the mirror: see lists::build's note on the
+        // 25-minute scan this replaced.
+        let started = std::time::Instant::now();
+        let lists = kindred_rs::lists::build(&cfg.search_db, per)?;
+        kindred_rs::lists::write(&lists, &out)?;
+        println!(
+            "lists: {} picks over {} shelves ({}), written to {} in {} ms",
+            lists.picks.len(),
+            {
+                let mut names: Vec<&str> = lists.picks.iter().map(|p| p.shelf.as_str()).collect();
+                names.sort_unstable();
+                names.dedup();
+                names.len()
+            },
+            lists.mirror,
+            out.display(),
+            started.elapsed().as_millis()
+        );
+        for pick in lists.picks.iter().take(4) {
+            println!("  {}  {}", pick.id, pick.reason);
+        }
+        return Ok(());
+    }
+
     if cmd == "build-sitemap" {
         // The sitemap is a build artefact: it lists the paths SPEC §6d declares
         // indexable, and it is regenerated whenever the mirror moves so its `lastmod`
@@ -380,8 +435,23 @@ fn main() -> anyhow::Result<()> {
         },
         None => None,
     };
+    let lists = kindred_rs::lists::load(&cfg.lists);
+    if let Some(l) = &lists {
+        tracing::info!(
+            path = %cfg.lists.display(),
+            picks = l.picks.len(),
+            built_at = %l.built_at,
+            "lists sidecar loaded"
+        );
+    } else {
+        tracing::info!(
+            path = %cfg.lists.display(),
+            "no lists sidecar; the landing page will use the index order"
+        );
+    }
     let state = Arc::new(kindred_rs::AppState {
         corpus: corpus.clone(),
+        lists: lists.map(Arc::new),
         index: RwLock::new(None),
         ready: AtomicBool::new(false),
         started: Instant::now(),

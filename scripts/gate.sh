@@ -315,6 +315,21 @@ has "$hdr" 'content-security-policy' && ok "security headers present" || bad "se
 # site-wide noindex, which is the thing that contradicted R2 and has been removed.
 home=$(body "$BASE/")
 has "$home" 'name="robots" content="index,follow"' && ok "R2: / is indexable" || bad "R2: / is not index,follow"
+# SPEC §7.8, the criterion that was withheld until the sentence existed: the landing page
+# carries twelve works AND a reason for each one. Counted, not eyeballed.
+home_works=$(cnt "$home" 'class="work blurb group"')
+home_why=$(cnt "$home" 'class="why"')
+[ "$home_works" -ge 12 ] && ok "R7: / carries $home_works work links" || bad "R7: / carries $home_works work links, expected 12"
+if [ "$home_why" -ge 12 ] && [ "$home_why" -eq "$home_works" ]; then
+  ok "R7: every work on / carries a reason ($home_why)"
+else
+  bad "R7: / has $home_works works but $home_why reasons"
+fi
+# A reason with no number in it is an adjective. Each shelf sentence names a counter.
+# Counted with `grep -o | wc -l`, never ending in `grep -q`: the reader would exit early
+# and SIGPIPE the writer, which `pipefail` reports as a failed match.
+numbered=$(printf '%s' "$home" | grep -oE 'class="why">[^<]*[0-9][0-9,]* (kudos|hits|words)' | wc -l | tr -d ' ')
+[ "$numbered" -ge 12 ] && ok "R7: every reason names its number ($numbered)" || bad "R7: only $numbered reasons name a number"
 # The same work page the rest of this script already fetched (lines 91, 116, 126), so its
 # pool is in the cache. The previous version picked a fresh id from search, which is a COLD
 # pool build — measured at over 240 s after the backup drill saturated the disk, and the

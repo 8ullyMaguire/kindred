@@ -386,13 +386,18 @@ because "the same bytes" now has a second axis.
    `meta.gravity`, and `/eval` reports `applied:false` in both cases.
 7. The archived Go route is not part of the production path; the port owns 8009.
 8. **A visitor with no seed** reaches a work they open from `/` in one click, and the
-   landing page says *in a sentence* why each work is there. Status today: the click
-   holds (`/` renders 12 works with AO3 `h4.heading` blocks, 79 KB, 4.9 ms warm); the
-   sentence does not — the list is headed "Popular on this mirror" and gives no reason
-   per work. **This criterion is therefore not met**, and the gate check that would
-   assert it is deliberately not written yet: a check that cannot pass would make the
-   gate red for a known gap, which is noise, not signal. It gets a check in the same
-   commit that adds the explanations (R7).
+   landing page says *in a sentence* why each work is there. **Met, and asserted.** `/`
+   carries 12 works, each with a `<p class="why">` sentence that names its own number:
+   `Hidden gem: 41 kudos on 189,402 hits`, `Longfic: 412,880 words, complete`,
+   `Most-kudosed in Naruto: 91,204 kudos`. The sentences come from the shelves
+   `kindred-rs build-lists` precomputes (ROADMAP R4) and are read from a JSON sidecar at
+   boot; when the sidecar is absent the page falls back to the index order and still
+   writes a reason from the counters the index holds (`182,258 kudos, 6,985 bookmarks`),
+   so the criterion cannot regress to "no sentence" without a red gate.
+   Three gate checks, counted not eyeballed: `class="work blurb group"` ≥ 12,
+   `class="why"` == the work count, and every reason matching `[0-9][0-9,]* (kudos|hits|
+   words)`. A reason with no number is an adjective, and an adjective is what this
+   criterion was written to forbid.
 
 ## 8. Rejected alternatives
 

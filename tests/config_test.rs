@@ -25,6 +25,7 @@ fn base() -> Config {
         state_db: None,
         catalog: None,
         work_deadline_secs: 25,
+        lists: std::path::PathBuf::from("lists.json"),
         search_db: std::path::PathBuf::from("search.db"),
     }
 }
