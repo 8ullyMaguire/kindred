@@ -82,12 +82,23 @@ copy_hash="$(curl -s --max-time 90 "http://127.0.0.1:$PORT/leaderboard" | sha256
 live_mode="$(curl -s "$BASE/api/v1/health" | grep -o '"state_db":"[a-z]*"')"
 copy_mode="$(curl -s "http://127.0.0.1:$PORT/api/v1/health" | grep -o '"state_db":"[a-z]*"')"
 
-echo "drill: live   /leaderboard $live_hash  $live_mode"
-echo "drill: copy   /leaderboard $copy_hash  $copy_mode"
+# I8: the drill names the MIRROR version each instance is serving, not only the state DB
+# mode. A restore that quietly pointed at a different corpus would otherwise pass: the
+# leaderboard hash would differ, but the reason would be invisible.
+live_mirror="$(curl -s -D - -o /dev/null --max-time 30 "$BASE/leaderboard" | tr -d '\r' | sed -n 's/^[Xx]-[Kk]indred-[Mm]irror-[Vv]ersion: *//p' | head -1)"
+copy_mirror="$(curl -s -D - -o /dev/null --max-time 30 "http://127.0.0.1:$PORT/leaderboard" | tr -d '\r' | sed -n 's/^[Xx]-[Kk]indred-[Mm]irror-[Vv]ersion: *//p' | head -1)"
+
+echo "drill: live   /leaderboard $live_hash  $live_mode  mirror ${live_mirror:-unknown}"
+echo "drill: copy   /leaderboard $copy_hash  $copy_mode  mirror ${copy_mirror:-unknown}"
 
 [ "$live_hash" = "$copy_hash" ] || { echo "FAIL: /leaderboard differs between live and restored"; exit 1; }
 case "$copy_mode" in
   *readonly*|*immutable*) ;;
   *) echo "FAIL: restored copy is not read-only: $copy_mode"; exit 1 ;;
 esac
-echo "drill ok: restored copy serves /leaderboard identically (live $live_mode, copy $copy_mode)"
+[ -n "$live_mirror" ] || { echo "FAIL: the live instance named no mirror version"; exit 1; }
+[ "$live_mirror" = "$copy_mirror" ] || {
+  echo "FAIL: restored copy serves mirror ${copy_mirror:-unknown}, live serves $live_mirror"
+  exit 1
+}
+echo "drill ok: restored copy serves /leaderboard identically on mirror $copy_mirror (live $live_mode, copy $copy_mode)"

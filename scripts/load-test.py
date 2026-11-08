@@ -62,19 +62,29 @@ RSS_GROWTH_MB = 120.0
 
 
 def one(path):
+    """One request. Returns (code, ms, extra, mirror_version).
+
+    The mirror version travels with every response (X-Kindred-Mirror-Version), so it is
+    recorded per request rather than fetched once at the start: on a live mirror the headers
+    are the only evidence of WHICH corpus answered. A run that swaps the mirror mid-flight
+    must say so instead of reporting one blended number.
+    """
     url = BASE + path
     start = time.perf_counter()
     try:
         with urllib.request.urlopen(url, timeout=120) as r:
             body = r.read()
             code = r.status
+            version = r.headers.get("X-Kindred-Mirror-Version", "")
     except urllib.error.HTTPError as exc:
         # urlopen raises on any status >= 400; the status is the datum, and a 429 must
         # stay distinguishable from a connection that never opened (code 0).
-        return exc.code, (time.perf_counter() - start) * 1000.0, f"HTTP {exc.code}"
+        return exc.code, (time.perf_counter() - start) * 1000.0, f"HTTP {exc.code}", (
+            exc.headers.get("X-Kindred-Mirror-Version", "") if exc.headers else ""
+        )
     except Exception as exc:  # noqa: BLE001 - a failure is data here
-        return 0, (time.perf_counter() - start) * 1000.0, str(exc)
-    return code, (time.perf_counter() - start) * 1000.0, len(body)
+        return 0, (time.perf_counter() - start) * 1000.0, str(exc), ""
+    return code, (time.perf_counter() - start) * 1000.0, len(body), version
 
 
 def rss_mb():
@@ -111,12 +121,12 @@ def main():
     warm = []
     started_warm = time.time()
     for path in PATHS:
-        code, ms, _ = one(path)
-        warm.append((path, code, ms))
+        code, ms, _, version = one(path)
+        warm.append((path, code, ms, version))
     warm_s = time.time() - started_warm
     print(f"warm-up: {len(PATHS)} paths in {warm_s:.1f}s (excluded from the rule)")
-    for path, code, ms in warm:
-        print(f"  {code} {ms:8.0f} ms  {path}")
+    for path, code, ms, version in warm:
+        print(f"  {code} {ms:8.0f} ms  [{version or 'no-version'}]  {path}")
     missed = [w for w in warm if w[1] not in (200, 429)]
     if missed:
         print(f"warm-up: {len(missed)} path(s) did not answer 200 — that is a failure, not noise")
@@ -133,8 +143,8 @@ def main():
         results = list(pool.map(one, plan))
     elapsed = time.time() - started
 
-    codes = [c for c, _, _ in results]
-    lat = sorted(ms for _, ms, _ in results)
+    codes = [r[0] for r in results]
+    lat = sorted(r[1] for r in results)
     # A 429 is the limiter doing its job, not the server failing: `/api/v1/recommend`
     # allows 120/hour per client and several gate runs in one window will exhaust it.
     # Counting those as load failures measured the rate limiter and called it a
@@ -151,6 +161,18 @@ def main():
     print(f"  p50 {p(0.50):7.0f} ms   p95 {p(0.95):7.0f} ms   p99 {p(0.99):7.0f} ms   max {lat[-1]:7.0f} ms")
     print(f"  status: {sum(1 for c in codes if c == 200)}×200, "
           f"{len(limited)}×429 (limiter, excluded), {len(bad)} other non-2xx")
+
+    # Which corpus answered each request (I8). One version is the normal case; more than one
+    # means the mirror moved under the test, and the run says so per path rather than
+    # averaging two corpora into one percentile.
+    versions = {}
+    for code, ms, extra, version in results:
+        versions.setdefault(version or "no-version", []).append(extra)
+    for version, seen in sorted(versions.items(), key=lambda kv: -len(kv[1])):
+        print(f"  mirror: {version} answered {len(seen)}/{N}")
+    if len(versions) > 1:
+        print("  the mirror MOVED during this run: each version's share is above, and the")
+        print("  latency percentiles below describe the mix, not one corpus")
     if rss is not None:
         grew = f", grew {growth:+.0f} MB during this run (budget +{RSS_GROWTH_MB:.0f})" if growth is not None else ""
         print(f"  rss: {rss:.0f} MB (ceiling {RSS_BUDGET_MB:.0f} MB{grew})")
@@ -160,6 +182,7 @@ def main():
     ok = (
         len(bad) == 0
         and not missed
+        and "no-version" not in versions  # the header is part of the contract, not a nicety
         and p(0.95) < P95_BUDGET_MS
         and (rss is None or rss < RSS_BUDGET_MB)
         and (growth is None or growth < RSS_GROWTH_MB)

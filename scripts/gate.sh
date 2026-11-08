@@ -469,6 +469,20 @@ if [ "$lrc" -eq 0 ] && has "$load" 'LOAD PASS'; then
 else
   bad "load test failed: $(printf '%s' "$load" | tail -2 | tr '\n' ' ')"
 fi
+# I8: every response the run measured names the corpus that answered it.
+mline=$(printf '%s' "$load" | grep 'mirror:' | head -1)
+case "$mline" in
+  *"answered"*"/120"*) ok "I8: the load test attributes each response to a mirror version (${mline## } )" ;;
+  *) bad "I8: the load test reported no mirror version per response (${mline:-nothing})" ;;
+esac
+# ...and the two-version path is not theorised: version-mix-drill.sh makes a stub flip the
+# header mid-run and asserts the report splits, so the feature is proven where a real mirror
+# swap would cost 11 minutes of reload.
+mix=$(bash "$(dirname "$0")/version-mix-drill.sh" 2>&1)
+case "$mix" in
+  *"mix drill ok"*) ok "I8: a run across two mirror versions reports both ($(printf '%s' "$mix" | grep -oE 'v[AB]=[0-9]+' | tr '\n' ' '))" ;;
+  *) bad "I8: version-mix drill failed: $(printf '%s' "$mix" | tail -2 | tr '\n' ' ')" ;;
+esac
 
 # R10/R12/R13/R14/R17 were claimed absent in the roadmap on a grep; three of them
 # were already implemented. These checks now assert what the code does, because a
