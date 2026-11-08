@@ -78,6 +78,11 @@ pub fn router(state: SharedState) -> Router {
             state.clone(),
             security_headers,
         ))
+        // Outermost: a refusal the framework emits before a handler (an unparseable body, a missing field, a wrong
+        // content type) never passes through the handlers that render the envelope, so only a layer above them can
+        // keep the status and give it a body a client can read. Measured 2026-11-08: `POST /api/v1/rerank {}`
+        // answered `422 text/plain`.
+        .layer(middleware::from_fn(envelope_refusals))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -837,6 +842,64 @@ async fn rerank_handler(Json(body): Json<serde_json::Value>) -> AppResult<Respon
 
 // ---------------------------------------------------------------- middleware
 
+/// Give a framework-level refusal the estate's envelope, keeping its status.
+///
+/// Only `/api` paths, only non-JSON responses: a page, an image or a stream is not a refusal. The code is derived
+/// from the status rather than invented per route, because the framework is the one that chose the status.
+async fn envelope_refusals(req: Request<axum::body::Body>, next: Next) -> Response {
+    use axum::http::header::CONTENT_TYPE;
+
+    let is_api = is_api_path(req.uri().path());
+    let response = next.run(req).await;
+    if !is_api || response.status().is_success() || response.status().is_redirection() {
+        return response;
+    }
+    let already_json = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("application/json"));
+    if already_json {
+        return response;
+    }
+
+    let status = response.status();
+    let code = match status.as_u16() {
+        400 => "BAD_REQUEST",
+        401 => "AUTH_REQUIRED",
+        403 => "FORBIDDEN",
+        404 => "NOT_FOUND",
+        405 => "METHOD_NOT_ALLOWED",
+        408 => "REQUEST_TIMEOUT",
+        413 => "PAYLOAD_TOO_LARGE",
+        415 => "UNSUPPORTED_MEDIA_TYPE",
+        422 => "UNPROCESSABLE_ENTITY",
+        429 => "RATE_LIMITED",
+        503 => "UNAVAILABLE",
+        _ => "INTERNAL",
+    };
+    let id = format!(
+        "{}-{}",
+        std::process::id(),
+        REQUEST_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let mut shaped = (
+        status,
+        Json(json!({
+            "error": {
+                "code": code,
+                "message": status.canonical_reason().unwrap_or("refused"),
+                "request_id": id,
+            }
+        })),
+    )
+        .into_response();
+    if let Ok(value) = HeaderValue::from_str(&id) {
+        shaped.headers_mut().insert("x-request-id", value);
+    }
+    shaped
+}
+
 /// Whether a path is an API address. A segment, not a prefix: `/apiary` is a page.
 fn is_api_path(path: &str) -> bool {
     path == "/api" || path.starts_with("/api/")
@@ -1169,5 +1232,103 @@ mod refusal_envelope_tests {
         let body = body_json(AppError::RouteNotFound.into_response()).await;
         assert_eq!(body["error"]["code"], "NOT_FOUND");
         assert!(body["error"]["message"].as_str().is_some_and(|m| !m.is_empty()));
+    }
+
+    /// A refusal the framework emits before a handler — here axum's own `Json` rejection — must still answer the
+    /// estate's envelope, keeping its status. Measured 2026-11-08: this answered `422 text/plain`.
+    #[tokio::test]
+    async fn a_framework_refusal_gets_the_envelope() {
+        use tower::ServiceExt;
+
+        #[derive(serde::Deserialize)]
+        struct NeedsField {
+            #[allow(dead_code)]
+            value: String,
+        }
+        async fn takes_json(axum::Json(_body): axum::Json<NeedsField>) -> &'static str {
+            "ok"
+        }
+
+        let app = axum::Router::new()
+            .route("/api/v1/strict", axum::routing::post(takes_json))
+            .layer(middleware::from_fn(envelope_refusals));
+
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/strict")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from("{}"))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let content_type = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        assert!(
+            content_type.starts_with("application/json"),
+            "a framework refusal answered {content_type:?}"
+        );
+        let body = body_json(resp).await;
+        assert_eq!(body["error"]["code"], "UNPROCESSABLE_ENTITY");
+        assert!(body["error"]["request_id"].as_str().is_some_and(|id| !id.is_empty()));
+        // The framework's own words are kept: it knows which field was missing and this layer does not.
+        assert!(body["error"]["message"].as_str().is_some_and(|m| !m.is_empty()));
+    }
+
+    /// A page keeps its own answer: the layer is for `/api`, and a 404 page is not a refusal a client parses.
+    #[tokio::test]
+    async fn a_page_refusal_is_left_alone() {
+        use tower::ServiceExt;
+
+        let app = axum::Router::new()
+            .route("/works/1", axum::routing::get(|| async { (StatusCode::NOT_FOUND, "no such work") }))
+            .layer(middleware::from_fn(envelope_refusals));
+
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/works/1")
+                    .body(axum::body::Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        let bytes = to_bytes(resp.into_body(), 4096).await.expect("body");
+        assert_eq!(&bytes[..], b"no such work");
+    }
+
+    /// An envelope the handler already produced is not replaced: two envelopes would mean the layer had decided
+    /// better than the handler which code to send.
+    #[tokio::test]
+    async fn an_existing_envelope_survives() {
+        use tower::ServiceExt;
+
+        async fn refuses() -> AppError {
+            AppError::WorkNotFound(7)
+        }
+        let app = axum::Router::new()
+            .route("/api/v1/works/7", axum::routing::get(refuses))
+            .layer(middleware::from_fn(envelope_refusals));
+
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/works/7")
+                    .body(axum::body::Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        let body = body_json(resp).await;
+        assert_eq!(body["error"]["code"], "WORK_NOT_FOUND");
     }
 }
