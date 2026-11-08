@@ -3,6 +3,46 @@
 2026-11-07 (evening). `docs/ROADMAP.md` holds the P1 parity table, the cutover
 record, and the archive criterion.
 
+## 2026-11-09: gravity is real, and the pool is not yet fast
+
+The owner prior (SPEC §6a) was written, gated on evidence, and never implemented, because the
+profile held 35 tags from 3 works with every `evidence = 0`. Both halves are now done.
+
+**The profile, from the owner's own reading list.** `build-profile --from read.txt --from
+posted.md` reads a calibre export (218 rated works) and the public "people who enjoyed X also
+enjoyed Y" posts, matches titles into the mirror, and writes a sidecar. Measured: **161 works
+matched from 291 offered, 2,581 tags all with non-zero evidence**, 3.0 s.
+
+**The prior.** `owner_taste(c) = Σ w·e / Σ e` over the candidate's tags; zero-evidence tags
+cannot vote; a convex blend `(1−g)·base + g·taste` so `Σw = 1` survives. `KINDRED_GRAVITY`
+(default 0.12) is validated at startup — 0.5 is an ERROR naming the cap — and `&gravity=` is
+per-request with a 400 outside the cap. Every ranked answer carries `meta.gravity`, and the
+HTML prints the sentence with a link to `?gravity=0`.
+
+Measured: g=0.12 and g=0 produce **different top-10 lists** on seed 30788489, and the gate
+asserts that difference specifically, because "gravity applied" with an identical ordering is
+the failure mode the row existed to prevent.
+
+**The pool is still slow, and now the numbers say where.** `src/taggraph.rs` moved candidate
+generation from `work_tags` on the 1.9 GB mirror to the search snapshot's `tags_name` index:
+cold pool **217 s → 125 s**. The remaining 125 s is measured, not guessed: `neighbours()` reads
+`cooccurrence_edges` once per seed tag (2.2 s each, 56,322 edges for one tag) and `collab_pool`
+is a 17 s interactions join. The next step is to serve both from the in-memory association
+matrix the `/neighbours` page already loads.
+
+**Two bugs found by running it:** the calibre parser matched 73 of 218 lines (the padding after
+the rating column pushed the title split to index 0), and `build-profile` called
+`version_string()`, whose `MAX/COUNT(*)` over 1.9 GB is the 40-minute scan the boot fingerprint
+was written to avoid.
+
+**Gate state at this point, honestly:** the last full run was 160 passed, 1 failed, 2 skipped —
+the failure was the F2 startup arm calling a flag this binary does not have, and it passes
+standalone after the fix. A later run showed R24, A9 and the load test failing while the server
+was still cold from the restart: A9 and R24 pass when warm (both re-checked by hand), and the
+load test failure was a real script bug — `bad` grew a fourth field when I8 landed, and the
+report unpacked three, so any non-2xx request crashed the run. Fixed. The next full gate run is
+the number to trust; until it is recorded, this handoff does not have one.
+
 ## 2026-11-08, last: the archived product was still running three timers
 
 Before closing the session I checked the host rather than the notes, and the notes were wrong.

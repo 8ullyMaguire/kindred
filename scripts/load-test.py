@@ -176,7 +176,10 @@ def main():
     if rss is not None:
         grew = f", grew {growth:+.0f} MB during this run (budget +{RSS_GROWTH_MB:.0f})" if growth is not None else ""
         print(f"  rss: {rss:.0f} MB (ceiling {RSS_BUDGET_MB:.0f} MB{grew})")
-    for code, ms, extra in bad[:5]:
+    # `bad` carries the same 4-tuple as `results` (it grew a mirror version when I8 landed);
+    # unpacking three raised "too many values to unpack" and failed the whole run whenever a
+    # request was non-2xx — i.e. exactly when the report mattered.
+    for code, ms, extra, _version in bad[:5]:
         print(f"  FAIL {code} {ms:.0f} ms {extra}")
 
     ok = (
