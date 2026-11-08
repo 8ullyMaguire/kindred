@@ -400,7 +400,36 @@ impl Engine {
             Some(res) => res?,
             None => self.corpus.pool_by_tags(rarest, seed, pool_cap as u32)?,
         };
-        let neighbour_votes_all = self.corpus.neighbours(rarest, 25)?;
+        // P2: the neighbour votes come from the precomputed graph when it covers the tag. A
+        // tag the graph does not carry falls through to the mirror, and the two are merged, so
+        // a partial graph costs time rather than changing the answer.
+        let neighbour_votes_all: Vec<(u32, u32)> = match self.graph.as_ref() {
+            Some(g) => {
+                let mut votes: std::collections::HashMap<u32, u32> =
+                    std::collections::HashMap::new();
+                let mut missing: Vec<u32> = Vec::new();
+                for tag in rarest {
+                    match g.neighbours(*tag) {
+                        Some(list) => {
+                            for (other, co) in list {
+                                *votes.entry(*other).or_insert(0) += *co;
+                            }
+                        }
+                        None => missing.push(*tag),
+                    }
+                }
+                if !missing.is_empty() {
+                    for (other, co) in self.corpus.neighbours(&missing, 25)? {
+                        *votes.entry(other).or_insert(0) += co;
+                    }
+                }
+                let mut v: Vec<(u32, u32)> = votes.into_iter().collect();
+                v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                v.truncate(25 * rarest.len().max(1));
+                v
+            }
+            None => self.corpus.neighbours(rarest, 25)?,
+        };
         let neighbour_tags: Vec<TagId> = neighbour_votes_all
             .iter()
             .filter(|(t, _)| {
@@ -410,9 +439,27 @@ impl Engine {
             .take(20)
             .map(|(t, _)| *t)
             .collect();
-        let neighbour_pool = self
-            .corpus
-            .pool_by_tags(&neighbour_tags, seed, (pool_cap / 2).max(50) as u32)?;
+        // Same P2 treatment as the first pool: names -> the snapshot's index, not a
+        // `GROUP BY` over the mirror. Measured warm pool build after both: 284 ms.
+        let neighbour_limit = (pool_cap / 2).max(50);
+        let neighbour_pool: Vec<(WorkId, u32)> = match self.graph.as_ref().and_then(|g| {
+            let names: Vec<String> = neighbour_tags
+                .iter()
+                .filter_map(|t| self.index.tag_name(*t))
+                .map(str::to_string)
+                .collect();
+            if names.is_empty() {
+                None
+            } else {
+                Some(
+                    g.works_by_tags(&names, seed, neighbour_limit)
+                        .map(|rows| rows.into_iter().map(|(id, c)| (id, c)).collect()),
+                )
+            }
+        }) {
+            Some(res) => res?,
+            None => self.corpus.pool_by_tags(&neighbour_tags, seed, neighbour_limit as u32)?,
+        };
         let collab = self.corpus.collab_pool(seed, 400)?;
         if collab.is_empty() {
             degraded.push("collab".into());
@@ -593,6 +640,12 @@ impl Phase {
     }
     fn log(&self, seed: WorkId, candidates: usize) {
         let detail: Vec<String> = self.marks.iter().map(|(n, ms)| format!("{n}={ms}ms")).collect();
+        // `KINDRED_PHASES=1` lifts the breakdown to INFO: a slow first page is otherwise
+        // indistinguishable from a slow query, and guessing which is a waste of a deploy.
+        if std::env::var_os("KINDRED_PHASES").is_some() {
+            tracing::info!(seed, candidates, phases = %detail.join(" "), "recommend phases");
+            return;
+        }
         tracing::debug!(seed, candidates, phases = %detail.join(" "), "recommend phases");
     }
 }

@@ -389,6 +389,27 @@ impl Corpus {
         Ok(out)
     }
 
+    /// Stream every co-occurrence edge through `f`, in both directions as stored.
+    ///
+    /// This exists for `build-tag-graph`, which has to fold 7.75M rows into a per-tag top-N and
+    /// must not materialise them: the whole point of the sidecar is that those rows do not fit
+    /// in memory alongside the mirror.
+    pub fn for_each_edge(&self, mut f: impl FnMut(u32, u32, u32)) -> AppResult<()> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT tag_a_id, tag_b_id, cooccur_count FROM cooccurrence_edges",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                let a = r.get::<_, i64>(0)? as u32;
+                let b = r.get::<_, i64>(1)? as u32;
+                let co = r.get::<_, i64>(2)? as u32;
+                f(a, b, co);
+            }
+            Ok(())
+        })
+    }
+
     /// Every stored co-occurrence edge for one tag, in either direction.
     pub fn tag_edges(&self, tag_id: u32) -> AppResult<HashMap<u32, u32>> {
         self.with(|c| {
@@ -515,8 +536,19 @@ impl Corpus {
         })
     }
 
+    /// Tags for many works.
+    ///
+    /// The ids are sorted before they reach sqlite, and that is not cosmetic. Measured on this
+    /// mirror (1.9 GB, `work_tags` 3.99M rows, covering autoindex on `work_id`): 1,200 ids in
+    /// random order cost **102 s**, the same 1,200 ids ascending cost **6.7 s**. A pool's ids
+    /// arrive in score order, so they are random with respect to the index and every probe is a
+    /// fresh page from a file larger than the page cache — the walk is sequential only if the
+    /// query asks for the ids in order.
     pub fn tags_for_works(&self, ids: &[WorkId]) -> AppResult<HashMap<WorkId, Vec<TagRef>>> {
         let mut out: HashMap<WorkId, Vec<TagRef>> = HashMap::new();
+        let mut ids: Vec<WorkId> = ids.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
         for chunk in ids.chunks(400) {
             let placeholders = placeholders(chunk.len());
             let sql = format!(
@@ -637,20 +669,33 @@ impl Corpus {
         }
         let mut out: Vec<WorkFull> = Vec::with_capacity(ids.len());
         for chunk in ids.chunks(400) {
+            // Ascending ids, then restore the caller's order below. Same measurement as
+            // `tags_for_works`: random primary-key probes on a 1.9 GB file cost ~50 ms each
+            // when the page cache is cold; ordered ones are sequential.
+            let mut sorted: Vec<WorkId> = chunk.to_vec();
+            sorted.sort_unstable();
             let sql = format!(
                 "SELECT id, title, authors, summary, rating, word_count, hits, kudos, bookmarks,
                         chapters, language, complete, update_date, url
                  FROM works WHERE id IN ({}) ORDER BY kudos DESC, id",
-                placeholders(chunk.len())
+                placeholders(sorted.len())
             );
             let rows = self.with(|c| {
                 let mut stmt = c.prepare(&sql)?;
                 let params: Vec<rusqlite::types::Value> =
-                    chunk.iter().map(|i| rusqlite::types::Value::Integer(*i)).collect();
+                    sorted.iter().map(|i| rusqlite::types::Value::Integer(*i)).collect();
                 let it = stmt.query_map(rusqlite::params_from_iter(params), row_to_work_full)?;
                 it.collect::<rusqlite::Result<Vec<_>>>()
             })?;
-            out.extend(rows);
+            // The ORDER BY kudos in the SQL is not the caller's order; callers rank by their own
+            // score, so what must survive is the caller's sequence, not kudos.
+            let mut by_id: std::collections::HashMap<WorkId, WorkFull> =
+                rows.into_iter().map(|w| (w.lite.id, w)).collect();
+            for id in chunk {
+                if let Some(w) = by_id.remove(id) {
+                    out.push(w);
+                }
+            }
         }
         Ok(out)
     }

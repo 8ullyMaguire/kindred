@@ -30,6 +30,22 @@ cold pool **217 s → 125 s**. The remaining 125 s is measured, not guessed: `ne
 is a 17 s interactions join. The next step is to serve both from the in-memory association
 matrix the `/neighbours` page already loads.
 
+### P2, second half: the neighbour graph
+
+`kindred-rs build-tag-graph --top 64 --min-df N` folds 7.75M `cooccurrence_edges` rows into a
+per-tag top-N sidecar (`~/.cache/kindred-rs/tag-graph.bin`, a 2.1 MB header+list binary). The
+engine consults it per seed tag and falls back to the mirror for any tag the file does not
+carry, merging both, so a partial graph costs time rather than changing the answer.
+
+The first cut used `--min-df 100` and covered 4,270 tags. That was the wrong end of the
+distribution: the engine expands neighbours from the seed's *rarest* tags, which are exactly the
+ones below df 100. The build cost 419 s and the cold pool was 236 s — the graph was loading and
+never being asked. Rebuilt with `--min-df 10`.
+
+Also fixed and measured in this pass: `Corpus::tags_for_works` now sorts the ids before the
+IN-list. 1,200 pool ids in score order cost **102 s** (every probe a fresh page from a 1.9 GB
+file), the same ids ascending cost **6.7 s**. That change alone is most of the difference.
+
 **Two bugs found by running it:** the calibre parser matched 73 of 218 lines (the padding after
 the rating column pushed the title split to index 0), and `build-profile` called
 `version_string()`, whose `MAX/COUNT(*)` over 1.9 GB is the 40-minute scan the boot fingerprint

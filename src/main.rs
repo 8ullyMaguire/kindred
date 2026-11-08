@@ -402,6 +402,59 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if cmd == "build-tag-graph" {
+        // ROADMAP P2: fold 7.75M co-occurrence rows into a per-tag top-N so a cold pool build
+        // never reads them again. Measured before this existed: 2.2 s per seed tag, and the
+        // cost is page cache — the same query is 0.01 s warm, which is why the answer has to be
+        // computed once rather than asked for every time.
+        let mut rest: Vec<String> = Vec::new();
+        let mut out: Option<std::path::PathBuf> = None;
+        let mut top: u32 = 64;
+        let mut min_df: u32 = 100;
+        let mut i = 1;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--out" => {
+                    out = args.get(i + 1).map(std::path::PathBuf::from);
+                    i += 2;
+                }
+                "--top" => {
+                    top = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(top);
+                    i += 2;
+                }
+                "--min-df" => {
+                    min_df = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(min_df);
+                    i += 2;
+                }
+                other => {
+                    rest.push(other.to_string());
+                    i += 1;
+                }
+            }
+        }
+        let cfg = kindred_rs::config::Config::from_args(&rest)?;
+        let out = out.unwrap_or_else(|| cfg.tag_graph.clone());
+        let t0 = std::time::Instant::now();
+        let corpus = kindred_rs::corpus::Corpus::open(&cfg.corpus, 8)?;
+        let index = kindred_rs::index::Index::load(&corpus, &cfg)?;
+        let graph = kindred_rs::taggraph::build_from_corpus(&corpus, &index, top, min_df)?;
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&out, graph.to_bytes())?;
+        let bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+        println!(
+            "tag graph: {} tags, top {} each, min df {}, {} bytes written to {} in {:.1} s",
+            graph.tags(),
+            graph.top(),
+            min_df,
+            bytes,
+            out.display(),
+            t0.elapsed().as_secs_f64()
+        );
+        return Ok(());
+    }
+
     if cmd == "build-fandom-edges" {
         // ROADMAP A7: roll the freeform-tag layer up to a fandom-level verdict. 2,716 fandoms
         // by ~1,500 head freeforms is a build-time quantity; the page reads the sidecar.
@@ -602,7 +655,8 @@ fn main() -> anyhow::Result<()> {
             tracing::warn!(why = %why, gravity_env = cfg.gravity, "owner profile below the SPEC 6a gate; gravity is forced to 0");
         }
     }
-    let tag_graph = kindred_rs::taggraph::open(&cfg.search_db).map(Arc::new);
+    let tag_graph =
+        kindred_rs::taggraph::open(&cfg.search_db, &cfg.tag_graph).map(Arc::new);
     let state = Arc::new(kindred_rs::AppState {
         corpus: corpus.clone(),
         lists: lists.map(Arc::new),

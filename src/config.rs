@@ -47,6 +47,8 @@ pub struct Config {
     /// Fandom-level verdicts over the freeform vocabulary, precomputed by
     /// `build-fandom-edges` (ROADMAP A7).
     pub fandom_edges: PathBuf,
+    /// Neighbour sidecar built by `build-tag-graph` (ROADMAP P2).
+    pub tag_graph: PathBuf,
     /// The owner's taste profile, built by `build-profile` (SPEC §6a, ROADMAP F5).
     pub profile: PathBuf,
     /// How hard discovery leans toward that profile, in 0..=0.30 (SPEC §6a, F2). A value
@@ -104,6 +106,11 @@ impl Config {
             lists: env_path("KINDRED_LISTS").unwrap_or_else(crate::lists::default_path),
             fandom_edges: env_path("KINDRED_FANDOM_EDGES")
                 .unwrap_or_else(crate::fandoms::default_path),
+            tag_graph: env_path("KINDRED_TAG_GRAPH")
+                .unwrap_or_else(|| {
+                    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+                    PathBuf::from(home).join(".cache/kindred-rs/tag-graph.bin")
+                }),
             profile: env_path("KINDRED_PROFILE").unwrap_or_else(crate::profile::default_path),
             gravity: std::env::var("KINDRED_GRAVITY")
                 .ok()
@@ -135,6 +142,7 @@ impl Config {
                 "--search-db" => cfg.search_db = PathBuf::from(take(&mut i)?),
                 "--lists" => cfg.lists = PathBuf::from(take(&mut i)?),
                 "--fandom-edges" => cfg.fandom_edges = PathBuf::from(take(&mut i)?),
+                "--tag-graph" => cfg.tag_graph = PathBuf::from(take(&mut i)?),
                 "--profile" => cfg.profile = PathBuf::from(take(&mut i)?),
                 "--gravity" => cfg.gravity = take(&mut i)?.parse().unwrap_or(-1.0),
                 "--web-dir" => cfg.web_dir = PathBuf::from(take(&mut i)?),
