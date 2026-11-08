@@ -3,6 +3,44 @@
 2026-11-07 (evening). `docs/ROADMAP.md` holds the P1 parity table, the cutover
 record, and the archive criterion.
 
+## 2026-11-09 (early): the discovery half of item 6 — A9, A10, A7
+
+The last three doable rows of GOAL-2026-11-08 are shipped, each with a gate arm, in three
+commits: `4acb52f` (A9 + A10) and `778ffdb` (A7).
+
+**A9 — `/opposing?seed=…&min_shared=3`.** Co-readers from `corpus.collab_pool`, tag sets from
+`tags_for_works`, ranked by shared readers then by FEWEST tags in common. Measured on seed
+30788489: 10 works share 3+ readers; the leader has 6 shared readers and 6 tags in common, and
+49962682 has 3 readers and 1 tag. Deviation from the row as written: it asked for "the
+tag-neighbour set per work, which needs the pool cache warmed per seed"; a cold pool build is
+40 s here, so the page intersects tag sets directly instead — two indexed reads, sharper answer.
+
+**A10 — `/mix?like=…&unlike=…&pool=120`.** Two pools, two rank maps, one difference:
+`(pool−rank_like)/pool − (pool−rank_unlike)/pool`, absent = 0 for that half. Warm 1.3 s, cold
+31.5 s for 2×120.
+
+**A7 — `build-fandom-edges` + the verdict section on `/neighbours`.** tf-idf over the freeform
+vocabulary, 1.5 s, sidecar at `~/.cache/kindred-rs/fandom-edges.json`. HP↔Star Wars 0.55,
+BTS↔Fantastic Beasts 0.59, Batman↔Captain America 0.49. Coverage is measured and printed:
+**3,706 of 116,433 works carry a fandom tag**, so **29 of 2,716 fandoms** get a verdict.
+
+**The two defects worth remembering** (both would have shipped silently):
+- A10's first formula scored the unlike rank directly, so a work ranked #1 in BOTH pools led a
+  page about wanting less of the second seed. The gate now recomputes the ordering from the two
+  ranks printed on the page, so the SIGN is under test, not just the presence of cards.
+- A7 queried `kind = 'fandom'`/`'freeform'` when the snapshot stores `'fandoms'`/`'freeforms'`.
+  The build reported "0 fandoms over 0 head freeforms" in 0.6 s — an empty result is what a
+  filter that matches nothing looks like, and nothing in the code objected.
+
+Measured at this checkpoint: gate **156 passed, 0 failed, 2 skipped** local; lib tests **53
+passed** (two new).
+
+**One transport lesson, again.** The first public run of these arms reported
+"2 failed" — A9 and A10 — with `urllib.error.HTTPError: HTTP Error 403: Forbidden`: Cloudflare
+refuses python's default User-Agent while it accepts curl's. The product was fine; the CHECK
+was reading through a door the CDN closes. Both arms now fetch with curl and assert on the
+saved bytes, so the assertion can no longer be confused with the transport.
+
 ## 2026-11-08, night: measurement rows closed, and three honest refusals
 
 **Shipped since the last section.** R21 and R22 (one commit — they share

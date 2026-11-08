@@ -472,47 +472,47 @@ fi
 # A9: opposing works. The page must (a) say what it wants when given nothing, (b) rank by
 # shared readers and then by FEWEST tags in common, and (c) honour min_shared in the sentences
 # it prints — a reason that disagrees with the filter is worse than no reason.
-opp=$(curl -s --max-time 90 "$BASE/opposing?seed=ao3_work:30788489&min_shared=3")
-printf '%s' "$opp" > /tmp/gate_opp.html
+#
+# Every fetch here is curl and every assertion reads the saved bytes: python's urllib UA is
+# refused 403 by Cloudflare on the public hostname, and a transport refusal is not a product
+# failure. The gate learns that the hard way once per host otherwise.
+curl -s --max-time 120 "$BASE/opposing?seed=ao3_work:30788489&min_shared=3" > /tmp/gate_opp.html
+curl -s --max-time 120 "$BASE/opposing?seed=ao3_work:59865964&min_shared=3" > /tmp/gate_opp_b.html
 if grep -q 'data-opposing' /tmp/gate_opp.html; then
   ok "A9: /opposing names how many works share readers with the seed"
 else
   bad "A9: /opposing has no data-opposing note"
 fi
-python3 - "$BASE" <<'PY' || bad "A9: opposing works did not rank by readers then by fewest tags"
-import re, sys, urllib.request
-base = sys.argv[1]
-def fetch(u):
-    with urllib.request.urlopen(u, timeout=90) as r:
-        return r.read().decode("utf-8", "replace")
-h = fetch(base + "/opposing?seed=ao3_work:30788489&min_shared=3")
-rows = []
-for m in re.finditer(r'id="work_(\d+)"', h):
-    nxt = h.find('id="work_', m.end())
-    seg = h[m.start(): nxt if nxt != -1 else len(h)]
-    w = re.search(r'class="why">([^<]*)', seg)
-    if not w:
-        continue
-    t = w.group(1)
-    sh = re.search(r'(\d+) shared reader', t)
-    tg = re.search(r'(\d+) tags? in common', t)
-    if sh and tg:
-        rows.append((int(sh.group(1)), int(tg.group(1))))
-assert len(rows) >= 3, f"only {len(rows)} ranked works: {rows}"
-# min_shared is honoured by the sentence the page prints
-assert all(sh >= 3 for sh, _ in rows), f"a work below the floor was shown: {rows}"
-# ordering: shared desc, then tags asc
-for a, b in zip(rows, rows[1:]):
+python3 - <<'PY' || bad "A9: opposing works did not rank by readers then by fewest tags"
+import re
+h = open("/tmp/gate_opp.html", encoding="utf-8").read()
+h2 = open("/tmp/gate_opp_b.html", encoding="utf-8").read()
+def rows(page):
+    out = []
+    for m in re.finditer(r'id="work_(\d+)"', page):
+        nxt = page.find('id="work_', m.end())
+        seg = page[m.start(): nxt if nxt != -1 else len(page)]
+        w = re.search(r'class="why">([^<]*)', seg)
+        if not w:
+            continue
+        t = w.group(1)
+        sh = re.search(r'(\d+) shared reader', t)
+        tg = re.search(r'(\d+) tags? in common', t)
+        if sh and tg:
+            out.append((int(sh.group(1)), int(tg.group(1))))
+    return out
+r = rows(h)
+assert len(r) >= 3, f"only {len(r)} ranked works: {r}"
+assert all(sh >= 3 for sh, _ in r), f"a work below the floor was shown: {r}"
+for a, b in zip(r, r[1:]):
     assert (a[0], -a[1]) >= (b[0], -b[1]), f"order broken at {a} -> {b}"
-# the page must not be a fixed list: a different seed gives a different first work
-h2 = fetch(base + "/opposing?seed=ao3_work:59865964&min_shared=3")
 f1 = re.search(r'id="work_(\d+)"', h)
 f2 = re.search(r'id="work_(\d+)"', h2)
 assert f2, "second seed produced no work"
 assert f1 and f1.group(1) != f2.group(1), (
     f"two seeds answered with the same first work {f1.group(1) if f1 else '?'}: the page is not "
     "reading the seed")
-print(f"A9: {len(rows)} ranked works, order {rows[:3]}...")
+print(f"A9: {len(r)} ranked works, order {r[:3]}...")
 PY
 # An unknown seed is answered, not crashed: the page says so by name.
 ou=$(curl -s -o /tmp/gate_opp2.html -w '%{http_code}' --max-time 60 "$BASE/opposing?seed=ao3_work:1&min_shared=3")
@@ -524,20 +524,18 @@ fi
 
 # A10: more like this, less like that. The page prints both ranks per work, so the gate can
 # recompute the ordering from the sentences and check the SIGN: a work near the top of the
-# pool you dislike must sink, not rise.
-mix=$(curl -s --max-time 300 "$BASE/mix?like=ao3_work:30788489&unlike=ao3_work:59865964&pool=120")
-printf '%s' "$mix" > /tmp/gate_mix.html
+# pool you dislike must sink, not rise. Fetches by curl, assertions on saved bytes (see A9).
+curl -s --max-time 300 "$BASE/mix?like=ao3_work:30788489&unlike=ao3_work:59865964&pool=120" > /tmp/gate_mix.html
+curl -s --max-time 300 "$BASE/mix?like=ao3_work:59865964&unlike=ao3_work:30788489&pool=120" > /tmp/gate_mix_swap.html
 if grep -q 'data-mix' /tmp/gate_mix.html; then
   ok "A10: /mix names how many candidates it compared"
 else
   bad "A10: /mix has no data-mix note"
 fi
-python3 - "$BASE" <<'PY' || bad "A10: /mix ordering does not follow rank difference"
-import re, sys, urllib.request
-base = sys.argv[1]
-def fetch(u):
-    with urllib.request.urlopen(u, timeout=300) as r:
-        return r.read().decode("utf-8", "replace")
+python3 - <<'PY' || bad "A10: /mix ordering does not follow rank difference"
+import re
+h = open("/tmp/gate_mix.html", encoding="utf-8").read()
+swap = open("/tmp/gate_mix_swap.html", encoding="utf-8").read()
 def rows(page):
     out = []
     for m in re.finditer(r'id="work_(\d+)"', page):
@@ -556,14 +554,12 @@ def rows(page):
         uv = (total - int(u.group(1))) / total if u else 0.0
         out.append((m.group(1), lv - uv))
     return out
-r = rows(fetch(base + "/mix?like=ao3_work:30788489&unlike=ao3_work:59865964&pool=120"))
+r = rows(h)
 assert len(r) >= 3, f"only {len(r)} ranked works"
 for (a, sa), (b, sb) in zip(r, r[1:]):
     assert sa >= sb - 1e-9, f"order violates rank-difference {a}={sa:.4f} -> {b}={sb:.4f}"
-# asymmetry: swapping the seeds must change the answer
-swap = fetch(base + "/mix?like=ao3_work:59865964&unlike=ao3_work:30788489&pool=120")
 fs = re.search(r'id="work_(\d+)"', swap)
-f1 = re.search(r'id="work_(\d+)"', fetch(base + "/mix?like=ao3_work:30788489&unlike=ao3_work:59865964&pool=120"))
+f1 = re.search(r'id="work_(\d+)"', h)
 assert fs and f1 and fs.group(1) != f1.group(1), "swapping like/unlike changed nothing"
 print(f"A10: {len(r)} works, rank difference monotone, swapping the seeds changes the first work")
 PY
