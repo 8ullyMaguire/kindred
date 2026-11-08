@@ -4,6 +4,7 @@
   import { fmtInt, ratingClass, ratingLabel, warningClass } from '../lib/format.js';
   import WorkBlurb from '../components/WorkBlurb.svelte';
   import Evidence from '../components/Evidence.svelte';
+  import { record as recordView } from '../lib/session.js';
 
   let { id, boot } = $props();
 
@@ -29,6 +30,8 @@
   }
 
   onMount(() => {
+    // Local, never sent: the surprise page reads it back when the reader asks for one.
+    recordView(id, boot?.work?.title ?? '');
     if (!boot) load();
   });
 

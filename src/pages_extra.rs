@@ -717,28 +717,104 @@ async fn surprise_page(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let go = q.get("go").is_some();
+    // R3: a surprise the reader can constrain. Every constraint is compiled into the same
+    // query language the search box speaks, so there is one definition of what "short"
+    // or "complete" means, and the constraint is honoured by the data rather than by a
+    // post-filter that might leave the page empty.
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(v) = q.get("max_words").and_then(|v| v.trim().parse::<i64>().ok()) {
+        parts.push(format!("words:<{v}"));
+    }
+    if let Some(v) = q.get("min_words").and_then(|v| v.trim().parse::<i64>().ok()) {
+        parts.push(format!("words:>{v}"));
+    }
+    if let Some(v) = q.get("rating").map(|v| v.trim()).filter(|v| !v.is_empty()) {
+        parts.push(format!("rating:\"{v}\""));
+    }
+    if let Some(v) = q.get("complete").map(|v| v.trim()) {
+        if v == "true" || v == "false" {
+            parts.push(format!("complete:{v}"));
+        }
+    }
+    if let Some(v) = q.get("not_fandom").map(|v| v.trim()).filter(|v| !v.is_empty()) {
+        parts.push(format!("-fandom:\"{v}\""));
+    }
+    // Works already seen this session. The browser sends its own list; nothing about it is
+    // stored here, which is why "clear" needs no request.
+    let hide: Vec<i64> = q
+        .get("hide")
+        .map(|raw| {
+            raw.split(',')
+                .filter_map(|v| v.trim().parse::<i64>().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let query = parts.join(" ");
+    let asked = !parts.is_empty();
+    // The form re-renders with what was asked, so a reader can see and change one term
+    // instead of retyping the whole sentence.
+    let filters = json!({
+        "max_words": q.get("max_words").cloned().unwrap_or_default(),
+        "rating": q.get("rating").cloned().unwrap_or_default(),
+        "complete": q.get("complete").cloned().unwrap_or_default(),
+        "not_fandom": q.get("not_fandom").cloned().unwrap_or_default(),
+    });
+
     let payload = blocking(state.clone(), move |s| {
         let index = s.index().ok_or(AppError::Warming)?;
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos() as u64)
             .unwrap_or(1);
-        let mut chosen: Option<i64> = None;
-        for attempt in 0..40u64 {
-            let pick = (seed.wrapping_mul(attempt + 1) % index.works.len() as u64) as usize;
-            let w = &index.works[pick];
-            if w.kudos < 50 {
-                continue;
+
+        // Candidates: the search snapshot when a constraint was asked for, the whole index
+        // otherwise. 400 candidates is a shelf to choose from, not a ranking to publish.
+        let mut candidates: Vec<i64> = Vec::new();
+        if asked {
+            if !crate::search_db::available(&s.cfg.search_db) {
+                let mut boot = list_boot("surprise", "Surprise me", "Pick something at random.");
+                boot["note"] = json!(format!(
+                    "Constraints need the search snapshot, and there is none at {}. \
+                     Run `kindred-rs build-search`.",
+                    s.cfg.search_db.display()
+                ));
+                return Ok((boot, None));
             }
-            let tags = s.corpus.tags_for_work(w.id)?;
-            if tags.len() >= 8 {
-                chosen = Some(w.id);
-                break;
+            let parsed = match crate::searchq::parse(&query) {
+                Ok(q) => q,
+                Err(e) => {
+                    let mut boot = list_boot("surprise", "Surprise me", "Pick something at random.");
+                    boot["note"] = json!(format!("That constraint did not parse: {e}"));
+                    return Ok((boot, None));
+                }
+            };
+            let res = crate::search_db::search(&s.cfg.search_db, &parsed)?;
+            candidates = res.ids.into_iter().take(400).collect();
+        }
+        candidates.retain(|id| !hide.contains(id));
+        if candidates.is_empty() && !asked {
+            for attempt in 0..40u64 {
+                let pick = (seed.wrapping_mul(attempt + 1) % index.works.len() as u64) as usize;
+                let w = &index.works[pick];
+                if w.kudos < 50 || hide.contains(&w.id) {
+                    continue;
+                }
+                let tags = s.corpus.tags_for_work(w.id)?;
+                if tags.len() >= 8 {
+                    candidates.push(w.id);
+                    break;
+                }
             }
         }
-        let Some(id) = chosen else {
+        let Some(id) = candidates.get((seed as usize) % candidates.len().max(1)).copied() else {
             let mut boot = list_boot("surprise", "Surprise me", "Pick something at random.");
-            boot["note"] = json!("No well-tagged work was found in this pass; try again.");
+            boot["filters"] = filters.clone();
+            boot["note"] = json!(if asked {
+                format!("No work in this mirror matches \"{query}\". Nothing is relaxed silently: change a constraint and try again.")
+            } else {
+                "No well-tagged work was found in this pass; try again.".to_string()
+            });
+            boot["query"] = json!(query);
             return Ok((boot, None));
         };
         let works = s.corpus.works_by_ids(&[id])?;
@@ -746,10 +822,18 @@ async fn surprise_page(
         let mut boot = list_boot(
             "surprise",
             "Surprise me",
-            "A random, well-tagged work. Use it as a seed, or ask for another.",
+            if asked {
+                "A random work from the ones that match your constraints."
+            } else {
+                "A random, well-tagged work. Use it as a seed, or ask for another."
+            },
         );
         boot["cards"] = json!(cards);
+        boot["filters"] = filters.clone();
         boot["seed"] = json!(format!("ao3_work:{id}"));
+        boot["query"] = json!(query);
+        boot["constraints"] = json!(parts);
+        boot["hidden"] = json!(hide.len());
         Ok((boot, Some(id)))
     })
     .await;
@@ -758,11 +842,34 @@ async fn surprise_page(
         Ok((_, Some(id))) if go => Redirect::temporary(&format!("/recommend?seed=ao3_work:{id}"))
             .into_response(),
         Ok((boot, _)) => {
-            let ssr = boot["cards"]
+            // The constraints are part of the page, not of the bundle: a reader with
+            // JavaScript off gets the same form, and the gate can see it in the HTML it
+            // fetches (a check that needs a browser to find a form is a check that will
+            // silently stop finding it).
+            let form = format!(
+                "<form class=\"surprise-form\" method=\"get\" action=\"/surprise\" data-surprise>\
+                   <label>At most <input type=\"number\" name=\"max_words\" min=\"100\" step=\"100\" placeholder=\"words\" value=\"{}\"></label>\
+                   <label>Rating <select name=\"rating\"><option value=\"\">any</option>\
+                     <option{gu}>General Audiences</option><option{te}>Teen And Up Audiences</option>\
+                     <option{ma}>Mature</option><option{ex}>Explicit</option></select></label>\
+                   <label>Status <select name=\"complete\"><option value=\"\">any</option>\
+                     <option{co}>complete</option><option{ip}>in progress</option></select></label>\
+                   <label>Not in fandom <input type=\"text\" name=\"not_fandom\" value=\"\"></label>\
+                   <button type=\"submit\">Surprise me again</button>\
+                 </form>",
+                boot["filters"]["max_words"].as_str().unwrap_or(""),
+                gu = if boot["filters"]["rating"].as_str() == Some("General Audiences") { " selected" } else { "" },
+                te = if boot["filters"]["rating"].as_str() == Some("Teen And Up Audiences") { " selected" } else { "" },
+                ma = if boot["filters"]["rating"].as_str() == Some("Mature") { " selected" } else { "" },
+                ex = if boot["filters"]["rating"].as_str() == Some("Explicit") { " selected" } else { "" },
+                co = if boot["filters"]["complete"].as_str() == Some("true") { " selected" } else { "" },
+                ip = if boot["filters"]["complete"].as_str() == Some("false") { " selected" } else { "" },
+            );
+            let cards = boot["cards"]
                 .as_array()
                 .map(|c| cards_to_ssr(c, "Your surprise"))
                 .unwrap_or_default();
-            render(&state, "Surprise — Kindred", &boot, &ssr)
+            render(&state, "Surprise — Kindred", &boot, &format!("{form}{cards}"))
         }
         Err(e) => error_page(&state, e),
     }

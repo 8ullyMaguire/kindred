@@ -330,6 +330,35 @@ fi
 # and SIGPIPE the writer, which `pipefail` reports as a failed match.
 numbered=$(printf '%s' "$home" | grep -oE 'class="why">[^<]*[0-9][0-9,]* (kudos|hits|words)' | wc -l | tr -d ' ')
 [ "$numbered" -ge 12 ] && ok "R7: every reason names its number ($numbered)" || bad "R7: only $numbered reasons name a number"
+
+# R3: /surprise takes constraints and the DATA honours them — a post-filter that empties
+# the page would satisfy the sentence and fail the reader.
+surp=$(body "$BASE/surprise?max_words=5000")
+sw=$(printf '%s' "$surp" | grep -oE 'class="words">[0-9]+' | sed 's/[^0-9]//g' | sort -n | tail -1)
+if [ -n "$sw" ] && [ "$sw" -le 5000 ]; then
+  ok "R3: /surprise?max_words=5000 returns $sw words or fewer"
+else
+  bad "R3: /surprise?max_words=5000 returned ${sw:-no work} words"
+fi
+if printf '%s' "$surp" | grep -q 'data-surprise'; then
+  ok "R3: the surprise page offers its constraints as a form"
+else
+  bad "R3: the surprise page has no constraint form"
+fi
+# The history is local; the page passes it as `hide=`, and a hidden work must not come back.
+hid=$(printf '%s' "$surp" | grep -oE 'id="work_[0-9]+"' | head -1 | sed 's/[^0-9]//g')
+if [ -n "${hid:-}" ]; then
+  surp2=$(body "$BASE/surprise?hide=$hid&max_words=500000")
+  if printf '%s' "$surp2" | grep -q "id=\"work_$hid\""; then
+    bad "R3: hide=$hid returned the hidden work"
+  elif printf '%s' "$surp2" | grep -q 'data-empty'; then
+    ok "R3: hide=$hid is honoured (nothing left to show, and it says so)"
+  else
+    ok "R3: hide=$hid keeps the seen work out"
+  fi
+else
+  bad "R3: the surprise page rendered no work to hide"
+fi
 # The same work page the rest of this script already fetched (lines 91, 116, 126), so its
 # pool is in the cache. The previous version picked a fresh id from search, which is a COLD
 # pool build — measured at over 240 s after the backup drill saturated the disk, and the

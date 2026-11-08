@@ -1,5 +1,7 @@
 <script>
+  import { onMount } from 'svelte';
   import WorkBlurb from '../components/WorkBlurb.svelte';
+  import { clear as clearHistory, hideParam, summary as historySummary } from '../lib/session.js';
 
   let { boot } = $props();
   const title = $derived(boot?.title || 'Kindred');
@@ -7,7 +9,23 @@
   const note = $derived(boot?.note || null);
   const blocks = $derived(boot?.blocks || []);
   const cards = $derived(boot?.cards || []);
+  const kind = $derived(boot?.kind || '');
   const meta = $derived(boot?.meta || null);
+
+  // R3: the surprise page keeps what this browser has seen out of the next pick, and lets
+  // the reader throw that history away in one click. Nothing about the history is stored
+  // server-side, so "forget" is genuinely local and immediately true.
+  let hide = $state('');
+  let historyNote = $state('');
+  function refreshHistory() {
+    hide = hideParam();
+    historyNote = historySummary();
+  }
+  function forget() {
+    clearHistory();
+    refreshHistory();
+  }
+  onMount(refreshHistory);
 </script>
 
 <section class="list-page" data-kind={boot?.kind || ''}>
@@ -16,6 +34,38 @@
     {#if lede}<p class="lede">{lede}</p>{/if}
     {#if note}<p class="note" data-empty>{note}</p>{/if}
   </header>
+
+  {#if kind === 'surprise'}
+    <form class="surprise-form" method="get" action="/surprise" data-surprise>
+      <input type="hidden" name="hide" value={hide} />
+      <label>At most <input type="number" name="max_words" min="100" step="100" placeholder="words" /></label>
+      <label>Rating
+        <select name="rating">
+          <option value="">any</option>
+          <option>General Audiences</option>
+          <option>Teen And Up Audiences</option>
+          <option>Mature</option>
+          <option>Explicit</option>
+        </select>
+      </label>
+      <label>Status
+        <select name="complete">
+          <option value="">any</option>
+          <option value="true">complete</option>
+          <option value="false">in progress</option>
+        </select>
+      </label>
+      <label>Not in fandom <input type="text" name="not_fandom" placeholder="e.g. Naruto" /></label>
+      <button type="submit">Surprise me again</button>
+      <button type="button" class="link" onclick={forget} data-forget>Forget my history</button>
+    </form>
+    {#if historyNote}
+      <p class="muted" data-history>{historyNote}</p>
+    {:else}
+      <p class="muted" data-history>No history in this browser yet. Works you open are remembered here, and only here.</p>
+    {/if}
+    {#if boot?.query}<p class="muted" data-query>Constraints: <code>{boot.query}</code></p>{/if}
+  {/if}
 
   {#if cards.length}
     <ol class="work index group">
