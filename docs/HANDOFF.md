@@ -35,13 +35,22 @@ the rating column pushed the title split to index 0), and `build-profile` called
 `version_string()`, whose `MAX/COUNT(*)` over 1.9 GB is the 40-minute scan the boot fingerprint
 was written to avoid.
 
-**Gate state at this point, honestly:** the last full run was 160 passed, 1 failed, 2 skipped —
-the failure was the F2 startup arm calling a flag this binary does not have, and it passes
-standalone after the fix. A later run showed R24, A9 and the load test failing while the server
-was still cold from the restart: A9 and R24 pass when warm (both re-checked by hand), and the
-load test failure was a real script bug — `bad` grew a fourth field when I8 landed, and the
-report unpacked three, so any non-2xx request crashed the run. Fixed. The next full gate run is
-the number to trust; until it is recorded, this handoff does not have one.
+**Gate state at this point, honestly.** Three full runs, three different numbers, and the reason
+is measured rather than mysterious:
+
+| run | result | what it was |
+| --- | --- | --- |
+| after gravity landed | **160 passed, 1 failed, 2 skipped** | the one failure was the F2 arm calling `--port` where the binary has `--listen`; it passes standalone after the fix |
+| after that fix | 92 passed, **73 failed**, 2 skipped | mass 503s — see below |
+| mid-run sample | R24, A9, load test failing | A9 and R24 **pass when warm** (both re-checked by hand); the load test was a real bug, now fixed (`bad` grew a fourth field in I8 and the report unpacked three) |
+
+The 73 failures are the host saturating, not a behaviour regression: every seed the gate touches
+now costs a **125 s cold pool**, and the gate touches dozens of seeds, so requests queue past
+their deadlines and answer 503. That is the same class of failure the work-page check has
+recorded since d1fb403 — the assertion is right and the host cannot serve it in time. The
+measured fix is the remaining P2 work: `neighbours()` (2.2 s per seed tag, 56,322 edges for one
+tag) and `collab_pool` (a 17 s interactions join) are the two calls that make a cold pool 125 s
+instead of ~5.
 
 ## 2026-11-08, last: the archived product was still running three timers
 
