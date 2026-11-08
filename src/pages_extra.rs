@@ -12,7 +12,9 @@ use crate::api::SharedState;
 use crate::engine::{card_from, Engine, RecReq};
 use crate::error::{AppError, AppResult};
 use crate::model::{display_tag_name, TagId, WorkCard, WorkFull, WorkId};
-use crate::pages::{blocking, cards_to_ssr, engine, error_page, esc, render};
+use crate::pages::{
+    blocking, cards_to_ssr, engine, error_page, esc, page_allowed, page_charge, render,
+};
 use crate::AppState;
 
 /// P1 routes. The shape is the same as `pages.rs`: build the boot payload, build
@@ -48,6 +50,7 @@ pub fn router() -> Router<SharedState> {
         .route("/api/v1/arena/rank/{id}", get(rank_json))
         .route("/api/v1/authors/similar", get(similar_authors_json))
         .route("/api/v1/taste", get(not_ported_json))
+        .route("/arena/vote", get(arena_vote_page).post(arena_vote_submit))
         .route("/arena", get(not_ported))
         .route("/algo", get(not_ported))
         .route("/my-ranking", get(not_ported))
@@ -2614,4 +2617,239 @@ fn urlencode(s: &str) -> String {
 #[allow(dead_code)]
 fn _engine_is_required(s: &AppState) -> AppResult<Engine> {
     engine(s)
+}
+
+
+// ---------------------------------------------------------------------------
+// Arena votes.
+//
+// The arena holds 16 judged comparisons against a floor of 30, so its verdict is
+// refused. The owner's decision was to collect real votes rather than treat a
+// calibre export as preference pairs, so this surface has one job: show two works
+// and record which one the reader preferred.
+//
+// Votes are appended to a JSONL file beside the index cache, never to the state DB.
+// The server holds that DB open read-only — that is what makes its reads sound — so a
+// route writing arena_ratings would quietly break the promise the design rests on.
+// ---------------------------------------------------------------------------
+
+/// Percent-decoding for a form body. The fields are digits and three verdict
+/// literals, but decoding only those is how a stray `%` becomes a silent corruption.
+fn url_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                match u8::from_str_radix(hex, 16) {
+                    Ok(v) => {
+                        out.push(v);
+                        i += 3;
+                    }
+                    Err(_) => {
+                        out.push(bytes[i]);
+                        i += 1;
+                    }
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Where votes land: beside the index cache, the same directory as the eval runs.
+fn votes_path(state: &AppState) -> std::path::PathBuf {
+    state
+        .cfg
+        .cache_file
+        .parent()
+        .map(|p| p.join("arena-votes.jsonl"))
+        .unwrap_or_else(|| std::path::PathBuf::from("arena-votes.jsonl"))
+}
+
+fn count_votes(path: &std::path::Path) -> usize {
+    std::fs::read_to_string(path)
+        .map(|t| t.lines().filter(|l| !l.trim().is_empty()).count())
+        .unwrap_or(0)
+}
+
+/// A cheap varying number for the offset: the clock, so two page loads do not show
+/// the same pair forever without pulling in a random crate.
+fn seedish() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64 ^ d.as_secs())
+        .unwrap_or(1)
+}
+
+/// Two distinct works, chosen without scanning the mirror: `MAX(id)` bounds the range
+/// and two clock-derived offsets each resolve through the primary key.
+fn two_works(corpus: &crate::corpus::Corpus) -> AppResult<(WorkFull, WorkFull)> {
+    let max: i64 = corpus.with(|c| c.query_row("SELECT MAX(id) FROM works", [], |r| r.get(0)))?;
+    if max <= 1 {
+        return Err(AppError::Internal("the mirror has no works".into()));
+    }
+    let mut picks: Vec<WorkId> = Vec::new();
+    let mut tries = 0;
+    while picks.len() < 2 && tries < 40 {
+        tries += 1;
+        let offset = (seedish() % max as u64) as i64;
+        let id: i64 = corpus.with(|c| {
+            c.query_row(
+                "SELECT id FROM works WHERE id >= ?1 ORDER BY id LIMIT 1",
+                [offset],
+                |r| r.get(0),
+            )
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(0i64),
+                other => Err(other),
+            })
+        })?;
+        if id > 0 && !picks.contains(&id) {
+            picks.push(id);
+        }
+    }
+    if picks.len() < 2 {
+        return Err(AppError::Internal("cannot find two distinct works".into()));
+    }
+    let works = corpus.works_by_ids(&picks)?;
+    if works.len() < 2 {
+        return Err(AppError::Internal("cannot load two distinct works".into()));
+    }
+    let mut it = works.into_iter();
+    Ok((it.next().unwrap(), it.next().unwrap()))
+}
+
+pub async fn arena_vote_page(State(state): State<SharedState>) -> Response {
+    let picked = blocking(state.clone(), |s| two_works(&s.corpus)).await;
+    let (a, b) = match picked {
+        Ok(pair) => pair,
+        Err(e) => return error_page(&state, e),
+    };
+    let votes = count_votes(&votes_path(&state));
+    let card = |w: &WorkFull, side: &str| {
+        format!(
+            "<article class=\"arena-card\" data-work-id=\"{id}\" data-side=\"{side}\">
+               <h3 class=\"arena-card__title\"><a href=\"/works/{id}\">{title}</a></h3>
+               <p class=\"byline\">by {authors}</p>
+               <p class=\"stats-line\">{kudos} kudos · {words} words</p>
+             </article>",
+            id = w.lite.id,
+            side = side,
+            title = esc(&w.lite.title),
+            authors = esc(&w.lite.authors),
+            kudos = w.lite.kudos,
+            words = w.lite.words,
+        )
+    };
+    let form = format!(
+        "<form class=\"arena-form\" method=\"post\" action=\"/arena/vote\">
+           <input type=\"hidden\" name=\"a\" value=\"{a}\">
+           <input type=\"hidden\" name=\"b\" value=\"{b}\">
+           <div class=\"arena-pair\">
+             {card_a}
+             <div class=\"arena-actions\">
+               <button type=\"submit\" name=\"verdict\" value=\"a\">This one</button>
+               <button type=\"submit\" name=\"verdict\" value=\"draw\">Too close to call</button>
+               <button type=\"submit\" name=\"verdict\" value=\"b\">This one</button>
+             </div>
+             {card_b}
+           </div>
+           <p class=\"note\">Every vote is one row in a text file: {votes} so far, and the arena
+             needs 30 to say anything. <a href=\"/arena/vote\">Another pair</a>.</p>
+         </form>",
+        a = a.lite.id,
+        b = b.lite.id,
+        card_a = card(&a, "a"),
+        card_b = card(&b, "b"),
+        votes = votes,
+    );
+    let boot = json!({
+        "route": "arena_vote",
+        "pair": [a.lite.id, b.lite.id],
+        "votes": votes,
+        "floor": 30,
+    });
+    let mut resp = render(&state, "Which is better? — Kindred", &boot, &form);
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    resp
+}
+
+/// `POST /arena/vote` with `a`, `b`, `verdict` (a|b|draw).
+pub async fn arena_vote_submit(
+    State(state): State<SharedState>,
+    headers: axum::http::HeaderMap,
+    body: String,
+) -> Response {
+    if let Err(e) = page_allowed(&state, &headers) {
+        return error_page(&state, e);
+    }
+    let mut a: Option<i64> = None;
+    let mut b: Option<i64> = None;
+    let mut verdict = String::new();
+    for pair in body.split('&') {
+        let mut it = pair.splitn(2, '=');
+        let (k, v) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
+        let v = url_decode(v);
+        match k {
+            "a" => a = v.parse().ok(),
+            "b" => b = v.parse().ok(),
+            "verdict" => verdict = v,
+            _ => {}
+        }
+    }
+    let (Some(a), Some(b)) = (a, b) else {
+        return error_page(
+            &state,
+            AppError::BadRequest("a vote needs both work ids".into()),
+        );
+    };
+    if a == b {
+        return error_page(
+            &state,
+            AppError::BadRequest("a vote needs two different works".into()),
+        );
+    }
+    if !matches!(verdict.as_str(), "a" | "b" | "draw") {
+        return error_page(
+            &state,
+            AppError::BadRequest("verdict must be one of a, b, draw".into()),
+        );
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let line = format!("{{\"at\":{stamp},\"a\":{a},\"b\":{b},\"verdict\":\"{verdict}\"}}\n");
+    let path = votes_path(&state);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let wrote = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut f| {
+            use std::io::Write;
+            f.write_all(line.as_bytes())
+        });
+    if let Err(e) = wrote {
+        return error_page(
+            &state,
+            AppError::Internal(format!("cannot record the vote: {e}")),
+        );
+    }
+    page_charge(&state, &headers);
+    Redirect::to("/arena/vote?recorded=1").into_response()
 }

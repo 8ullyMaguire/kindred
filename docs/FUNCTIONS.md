@@ -13,6 +13,9 @@ Kindred is a self-hosted, offline reader's companion for Archive of Our Own: a s
 - `/media` — AO3's media taxonomy as a browsable index.
 - `/media/{media}/fandoms` — the fandoms inside one media, with AO3 work totals from the harvest catalogue.
 - `/leaderboard` — the arena's Glicko leaderboard over stored comparisons.
+- `/arena/vote` — two works side by side; a form POST records the preference as one row in
+  `~/.cache/kindred-rs/arena-votes.jsonl`, and the page reports how many votes the arena has
+  against the 30 it needs. Deliberately writes a file, never the read-only state DB.
 - `/rank/{id}` — how one work's arena rating (mu, phi) moved across periods.
 - `/underrated` — high kudos per thousand hits among works above a hit floor.
 - `/neighbours?tag=…` — what a tag keeps company with (lift, NPMI, G²), and with `mode=repel` what it avoids; for a fandom it adds the fandom-level verdict over the freeform vocabulary.

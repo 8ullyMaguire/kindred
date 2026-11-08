@@ -64,6 +64,7 @@ below), **n/a**.
 | `/mirror` | read-only | mirror facts + embed runs + build log |
 | `/api/v1/arena/leaderboard`, `/api/v1/arena/rank/{id}` | read-only | JSON mirrors of the two pages |
 | `/arena`, `/arena/judge` | refused | needs a WRITE path into `arena_ratings` (TrueSkill) and a reader cookie; the port is read-only so the two implementations cannot fight over the same ratings |
+| `/arena/vote` | **built** | the owner chose to collect real votes instead of treating a calibre export as preference pairs. Two works, three buttons, one appended JSONL row in `~/.cache/kindred-rs/arena-votes.jsonl`; the server never writes the state DB, so the read-only promise survives. Gate arms: two distinct works served, a POST records exactly one row and redirects, an unknown verdict and a self-comparison are named 400s (the arm removes the row it wrote). Ratings still come from `arena_replay`, which already reads judged comparisons, so the floor of 30 now has a way to be met by readers rather than by a script |
 | `/algo`, `/algo/judge`, `/algo/explain` | refused | same: `algo_choices`/`algo_impressions` writes |
 | `/my-ranking` | refused | per-reader ranking needs the arena session write path |
 | `/api/v1/taste` | refused | taste profiles are per-reader writes (`profile_tags`) |

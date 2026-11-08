@@ -610,6 +610,44 @@ else
   ok "A7: a non-fandom tag gets no fandom verdict"
 fi
 
+# Vote UI: two works, a recorded preference, and refusals that name the problem.
+# The arm removes the row it wrote, so a gate run does not inflate the count the arena
+# needs to clear its floor of 30.
+votes_file="$HOME/.cache/kindred-rs/arena-votes.jsonl"
+curl -s --max-time 120 "$BASE/arena/vote" -o /tmp/gate_vote_page.html -w '%{http_code}' \
+  > /tmp/gate_vote_code.txt
+vote_ids=$(grep -o 'data-work-id="[0-9]*"' /tmp/gate_vote_page.html | grep -o '[0-9]*')
+va=$(printf '%s\n' "$vote_ids" | sed -n 1p)
+vb=$(printf '%s\n' "$vote_ids" | sed -n 2p)
+if [ "$(cat /tmp/gate_vote_code.txt)" = "200" ] && [ -n "$va" ] && [ -n "$vb" ] && [ "$va" != "$vb" ]; then
+  ok "VOTE: /arena/vote serves two distinct works ($va, $vb)"
+else
+  bad "VOTE: /arena/vote did not serve two distinct works (code $(cat /tmp/gate_vote_code.txt), ids '$va' '$vb')"
+fi
+before=$(grep -c . "$votes_file" 2>/dev/null || echo 0)
+vcode=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 -X POST \
+  -d "a=$va&b=$vb&verdict=a" "$BASE/arena/vote")
+after=$(grep -c . "$votes_file" 2>/dev/null || echo 0)
+if [ "$vcode" = "303" ] && [ "$after" -eq $((before + 1)) ] \
+   && tail -1 "$votes_file" | grep -q "\"a\":$va"; then
+  ok "VOTE: a POST records exactly one row and redirects to the next pair"
+else
+  bad "VOTE: the POST answered $vcode and the vote file went $before -> $after"
+fi
+# Undo the test row: the file is the arena's real input, and a gate run must not vote.
+if [ "$after" -eq $((before + 1)) ]; then
+  line=$(tail -1 "$votes_file")
+  grep -v -F "$line" "$votes_file" > /tmp/gate_votes_clean.jsonl 2>/dev/null || true
+  cp /tmp/gate_votes_clean.jsonl "$votes_file"
+fi
+badv=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X POST -d "a=$va&b=$vb&verdict=z" "$BASE/arena/vote")
+samev=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X POST -d "a=$va&b=$va&verdict=a" "$BASE/arena/vote")
+if [ "$badv" = "400" ] && [ "$samev" = "400" ]; then
+  ok "VOTE: an unknown verdict and a self-comparison are both named 400s"
+else
+  bad "VOTE: bad verdict answered $badv, self-comparison answered $samev"
+fi
+
 # F1/F2/F4: owner gravity. The prior must (a) report itself on every ranked answer, (b) move
 # the ranking when it says it applies, (c) refuse a weight above the cap, and (d) be visible in
 # words on the HTML. A prior that is invisible is a rigged recommendation.

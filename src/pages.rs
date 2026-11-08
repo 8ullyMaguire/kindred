@@ -672,7 +672,7 @@ async fn not_found_inner(state: &Arc<AppState>) -> Response {
 /// `/recommend` and `/works/{id}` build the same pools and are the pages a scraper
 /// would hammer. The 429 is a page, not JSON, because this is a browser surface —
 /// and it carries `Retry-After` like the API's does.
-fn page_allowed(state: &Arc<AppState>, headers: &axum::http::HeaderMap) -> AppResult<()> {
+pub(crate) fn page_allowed(state: &Arc<AppState>, headers: &axum::http::HeaderMap) -> AppResult<()> {
     let key = crate::api::client_key(headers);
     let limit = state.limiter.check_page(&key);
     if limit.allowed {
@@ -687,7 +687,7 @@ fn page_allowed(state: &Arc<AppState>, headers: &axum::http::HeaderMap) -> AppRe
 /// The check happens before the work and the charge after a successful answer, the same
 /// contract the API follows: a 404 seed must not eat a reader's budget, because it was
 /// not a page they got to read.
-fn page_charge(state: &Arc<AppState>, headers: &axum::http::HeaderMap) {
+pub(crate) fn page_charge(state: &Arc<AppState>, headers: &axum::http::HeaderMap) {
     state.limiter.record_page(&crate::api::client_key(headers));
 }
 
