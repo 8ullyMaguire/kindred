@@ -78,6 +78,34 @@ impl Engine {
         }
     }
 
+    /// Tags for a set of works, from the snapshot when it is present and the mirror otherwise.
+    /// Both paths return the same normalised names and kinds — the snapshot stores the raw tag
+    /// type exactly as the mirror does, so the two cannot drift in what they display.
+    fn tags_of(&self, ids: &[WorkId]) -> AppResult<HashMap<WorkId, Vec<TagRef>>> {
+        if let Some(g) = self.graph.as_ref() {
+            match g.tags_for_works(ids) {
+                Ok(map) => {
+                    let mut out: HashMap<WorkId, Vec<TagRef>> = HashMap::with_capacity(map.len());
+                    for (work_id, tags) in map {
+                        out.insert(
+                            work_id,
+                            tags.into_iter()
+                                .map(|(id, name, kind)| TagRef {
+                                    id,
+                                    name: crate::model::display_tag_name(&name),
+                                    kind: crate::model::classify_tag(&name, &kind).to_string(),
+                                })
+                                .collect(),
+                        );
+                    }
+                    return Ok(out);
+                }
+                Err(e) => tracing::warn!(why = %e, "snapshot tags failed; reading the mirror"),
+            }
+        }
+        self.corpus.tags_for_works(ids)
+    }
+
     pub fn with_graph(mut self, graph: Option<Arc<crate::taggraph::TagGraph>>) -> Self {
         self.graph = graph;
         self
@@ -264,10 +292,19 @@ impl Engine {
         }
 
         let picked_ids: Vec<WorkId> = picked.iter().map(|i| pool.rows[*i].id).collect();
-        let summaries = self.corpus.summaries(&picked_ids)?;
+        let summaries = match self.graph.as_ref() {
+            Some(g) => match g.summaries(&picked_ids) {
+                Ok(m) => m,
+                Err(e) => {
+                    tracing::warn!(why = %e, "snapshot summaries failed; reading the mirror");
+                    self.corpus.summaries(&picked_ids)?
+                }
+            },
+            None => self.corpus.summaries(&picked_ids)?,
+        };
         // Only the returned works need their full tag records: the pool carries tag
         // ids for MMR, which is all a re-rank needs.
-        let tags_by_work = self.corpus.tags_for_works(&picked_ids)?;
+        let tags_by_work = self.tags_of(&picked_ids)?;
 
         let mut items = Vec::with_capacity(picked.len());
         for idx in picked {
@@ -382,22 +419,17 @@ impl Engine {
     ) -> AppResult<crate::pool_cache::PoolData> {
         let mut degraded: Vec<String> = vec!["embedding".into(), "als".into()];
 
-        // P2: the same question against the precomputed graph when it is available. The
-        // mirror's version grouped the whole `work_tags` table and measured 217 s cold here;
-        // the snapshot answers it from the `tags_name` index.
-        let tag_pool: Vec<(WorkId, u32)> = match self.graph.as_ref().and_then(|g| {
-            let names: Vec<String> = rarest
-                .iter()
-                .filter_map(|t| self.index.tag_name(*t))
-                .map(str::to_string)
-                .collect();
-            if names.is_empty() {
-                None
-            } else {
-                Some(g.works_by_tags(&names, seed, pool_cap))
-            }
-        }) {
-            Some(res) => res?,
+        // P2: the pool answers from the 505 MB search snapshot when it is there. The mirror's
+        // version groups `work_tags` over a 1.9 GB file whose pages do not survive in a cache
+        // shared with everything else on the host; measured 103-171 s cold against 284 ms warm.
+        let tag_pool: Vec<(WorkId, u32)> = match self.graph.as_ref() {
+            Some(g) => match g.works_by_tag_ids(rarest, seed, pool_cap) {
+                Ok(rows) => rows,
+                Err(e) => {
+                    tracing::warn!(why = %e, "snapshot pool failed; reading the mirror");
+                    self.corpus.pool_by_tags(rarest, seed, pool_cap as u32)?
+                }
+            },
             None => self.corpus.pool_by_tags(rarest, seed, pool_cap as u32)?,
         };
         // P2: the neighbour votes come from the precomputed graph when it covers the tag. A
@@ -439,28 +471,28 @@ impl Engine {
             .take(20)
             .map(|(t, _)| *t)
             .collect();
-        // Same P2 treatment as the first pool: names -> the snapshot's index, not a
-        // `GROUP BY` over the mirror. Measured warm pool build after both: 284 ms.
+        // Same P2 treatment as the first pool, by tag id.
         let neighbour_limit = (pool_cap / 2).max(50);
-        let neighbour_pool: Vec<(WorkId, u32)> = match self.graph.as_ref().and_then(|g| {
-            let names: Vec<String> = neighbour_tags
-                .iter()
-                .filter_map(|t| self.index.tag_name(*t))
-                .map(str::to_string)
-                .collect();
-            if names.is_empty() {
-                None
-            } else {
-                Some(
-                    g.works_by_tags(&names, seed, neighbour_limit)
-                        .map(|rows| rows.into_iter().map(|(id, c)| (id, c)).collect()),
-                )
-            }
-        }) {
-            Some(res) => res?,
+        let neighbour_pool: Vec<(WorkId, u32)> = match self.graph.as_ref() {
+            Some(g) => match g.works_by_tag_ids(&neighbour_tags, seed, neighbour_limit) {
+                Ok(rows) => rows,
+                Err(e) => {
+                    tracing::warn!(why = %e, "snapshot neighbour pool failed; reading the mirror");
+                    self.corpus.pool_by_tags(&neighbour_tags, seed, neighbour_limit as u32)?
+                }
+            },
             None => self.corpus.pool_by_tags(&neighbour_tags, seed, neighbour_limit as u32)?,
         };
-        let collab = self.corpus.collab_pool(seed, 400)?;
+        let collab: Vec<(WorkId, u32)> = match self.graph.as_ref() {
+            Some(g) => match g.collab(seed, 400) {
+                Ok(rows) => rows,
+                Err(e) => {
+                    tracing::warn!(why = %e, "snapshot collab failed; reading the mirror");
+                    self.corpus.collab_pool(seed, 400)?
+                }
+            },
+            None => self.corpus.collab_pool(seed, 400)?,
+        };
         if collab.is_empty() {
             degraded.push("collab".into());
         }
@@ -479,7 +511,7 @@ impl Engine {
         let collab_counts: HashMap<WorkId, u32> = collab.iter().copied().collect();
         let votes: HashMap<TagId, u32> = neighbour_votes_all.iter().copied().collect();
 
-        let tags_by_work = self.corpus.tags_for_works(&order)?;
+        let tags_by_work = self.tags_of(&order)?;
         let seed_work = self.index.work(seed);
 
         let mut candidates: Vec<(&WorkLite, Vec<TagId>)> = Vec::with_capacity(order.len());

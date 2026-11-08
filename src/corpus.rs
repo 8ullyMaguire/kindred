@@ -585,7 +585,12 @@ impl Corpus {
     /// its own; a list of 50 blurbs must not be 50 round trips.
     pub fn summaries(&self, ids: &[WorkId]) -> AppResult<HashMap<WorkId, Option<String>>> {
         let mut out = HashMap::with_capacity(ids.len());
-        for chunk in ids.chunks(400) {
+        // Ascending, for the same measured reason as `tags_for_works`: random primary-key
+        // probes on a cold 1.9 GB file cost ~50 ms each.
+        let mut ids_sorted: Vec<WorkId> = ids.to_vec();
+        ids_sorted.sort_unstable();
+        ids_sorted.dedup();
+        for chunk in ids_sorted.chunks(400) {
             let placeholders = placeholders(chunk.len());
             let sql = format!("SELECT id, summary FROM works WHERE id IN ({placeholders})");
             let rows = self.with(|c| {

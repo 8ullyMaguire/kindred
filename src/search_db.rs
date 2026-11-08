@@ -111,12 +111,28 @@ pub fn build(corpus: &Corpus, out: &Path) -> Result<BuildReport> {
                  chapters INTEGER,
                  complete INTEGER NOT NULL DEFAULT 0,
                  language TEXT,
-                 updated_days INTEGER
+                 updated_days INTEGER,
+                 -- The display forms. A work page prints the date text and the chapter string,
+                 -- not the parsed numbers, so the sidecar carries what the page prints.
+                 updated TEXT,
+                 chapters_text TEXT
              );
              CREATE TABLE tags (
                  work_id INTEGER NOT NULL,
+                 -- The pool build needs the tag's id, not just its name: the engine weights a
+                 -- candidate by the idf of each tag and has no name->id map at hand. Carrying
+                 -- the id here is what lets the whole pool build answer from this file instead
+                 -- of a 1.9 GB mirror whose page cache cannot hold it.
+                 tag_id INTEGER NOT NULL DEFAULT 0,
                  name TEXT NOT NULL COLLATE NOCASE,
                  kind TEXT NOT NULL
+             );
+             -- Collaborator candidates: other works the same readers bookmarked. This table is
+             -- 180k rows, and copying it here is what lets the whole pool answer from the
+             -- snapshot instead of the mirror.
+             CREATE TABLE interactions (
+                 user_id INTEGER NOT NULL,
+                 work_id INTEGER NOT NULL
              );
              CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE VIRTUAL TABLE fts USING fts5(
@@ -135,8 +151,8 @@ pub fn build(corpus: &Corpus, out: &Path) -> Result<BuildReport> {
             let mut ins = conn.prepare(
                 "INSERT INTO works (id, title, authors, summary, rating, word_count, hits,
                                     kudos, bookmarks, chapters, complete, language,
-                                    updated_days)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                                    updated_days, updated, chapters_text)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             )?;
             conn.execute_batch("BEGIN")?;
             let works = corpus.with_dedicated(|c| {
@@ -183,7 +199,9 @@ pub fn build(corpus: &Corpus, out: &Path) -> Result<BuildReport> {
                         chapters,
                         complete_flag,
                         language,
-                        updated_days
+                        updated_days,
+                        update_raw,
+                        chapters_raw
                     ])?;
                     n += 1;
                 }
@@ -196,20 +214,22 @@ pub fn build(corpus: &Corpus, out: &Path) -> Result<BuildReport> {
 
         let tag_started = std::time::Instant::now();
         {
-            let mut ins = conn.prepare("INSERT INTO tags (work_id, name, kind) VALUES (?1, ?2, ?3)")?;
+            let mut ins =
+                conn.prepare("INSERT INTO tags (work_id, tag_id, name, kind) VALUES (?1, ?2, ?3, ?4)")?;
             conn.execute_batch("BEGIN")?;
             let tags = corpus.with_dedicated(|c| {
                 let mut stmt = c.prepare(
-                    "SELECT wt.work_id, t.name, wt.tag_type
+                    "SELECT wt.work_id, wt.tag_id, t.name, wt.tag_type
                      FROM work_tags wt JOIN tags t ON t.id = wt.tag_id",
                 )?;
                 let mut n = 0u64;
                 let mut rows = stmt.query([])?;
                 while let Some(r) = rows.next()? {
                     let work_id: i64 = r.get(0)?;
-                    let name: String = r.get(1)?;
-                    let kind: String = r.get(2)?;
-                    ins.execute(params![work_id, name, kind])?;
+                    let tag_id: i64 = r.get(1)?;
+                    let name: String = r.get(2)?;
+                    let kind: String = r.get(3)?;
+                    ins.execute(params![work_id, tag_id, name, kind])?;
                     n += 1;
                 }
                 Ok(n)
@@ -219,13 +239,38 @@ pub fn build(corpus: &Corpus, out: &Path) -> Result<BuildReport> {
         }
         report.tags_ms = tag_started.elapsed().as_millis() as u64;
 
+        let inter_started = std::time::Instant::now();
+        {
+            let mut ins = conn.prepare("INSERT INTO interactions (user_id, work_id) VALUES (?1, ?2)")?;
+            conn.execute_batch("BEGIN")?;
+            let n = corpus.with_dedicated(|c| {
+                let mut stmt = c.prepare(
+                    "SELECT user_id, work_id FROM user_work_interactions
+                     WHERE interaction_type = 'bookmarked'",
+                )?;
+                let mut n = 0u64;
+                let mut rows = stmt.query([])?;
+                while let Some(r) = rows.next()? {
+                    ins.execute(params![r.get::<_, i64>(0)?, r.get::<_, i64>(1)?])?;
+                    n += 1;
+                }
+                Ok(n)
+            })?;
+            conn.execute_batch("COMMIT")?;
+            report.interactions = n;
+        }
+        report.interactions_ms = inter_started.elapsed().as_millis() as u64;
+
         let idx_started = std::time::Instant::now();
         conn.execute_batch(
             "INSERT INTO fts(fts) VALUES('rebuild');
              CREATE INDEX tags_name ON tags(name, kind, work_id);
-             CREATE INDEX tags_work ON tags(work_id);
+             CREATE INDEX tags_work ON tags(work_id, tag_id);
+             CREATE INDEX tags_id ON tags(tag_id);
              CREATE INDEX works_kudos ON works(kudos DESC);
              CREATE INDEX works_updated ON works(updated_days DESC);
+             CREATE INDEX interactions_work ON interactions(work_id, user_id);
+             CREATE INDEX interactions_user ON interactions(user_id);
              ANALYZE;",
         )?;
         report.index_ms = idx_started.elapsed().as_millis() as u64;
@@ -263,8 +308,10 @@ pub fn build(corpus: &Corpus, out: &Path) -> Result<BuildReport> {
 pub struct BuildReport {
     pub works: u64,
     pub tags: u64,
+    pub interactions: u64,
     pub works_ms: u64,
     pub tags_ms: u64,
+    pub interactions_ms: u64,
     pub index_ms: u64,
     pub total_ms: u64,
     pub bytes: u64,

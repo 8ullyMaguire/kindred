@@ -116,15 +116,27 @@ not a missing feature.
 The cold number is why the readiness flag exists and why the precomputed-tag-graph
 item (#8) is P2 rather than optional on this host.
 
-**#8, half built (2026-11-09).** Snapshot-backed candidate generation and a 12 MB per-tag
-neighbour sidecar (`build-tag-graph`, 25,799 tags, top 64) plus sorted id walks in
-`tags_for_works` / `works_by_ids`. Cold pool for one seed, caches dropped before each run:
-**217 s → 103 s** (a repeat run the same day measured 171 s — the variance is I/O, not code).
-Warm, the same pool builds in **284 ms**. The remaining cold cost is reading a large share of
-the mirror's `works`/`work_tags` pages through a cold cache on a host whose RAM is shared with
-everything else; the next step is serving the whole pool from the 505 MB snapshot (it would need
-kudos/word counts) or precomputing pools for head seeds, not another index. `KINDRED_PHASES=1`
-prints the breakdown (`seed_tags=.. pool_built=..`) so this is not re-guessed.
+**#8, built (2026-11-09).** The pool now answers entirely from the search snapshot. `build-search` carries what the pool
+needs — `tag_id` on every tag row, the display forms (`updated`, `chapters_text`) so a work page
+reads faithfully, and the 180k-row bookmark graph for collaborator candidates — and the engine
+asks the snapshot for the tag pool, the neighbour pool, collaborator works, and summaries, with
+per-query fallback to the mirror. A 12 MB per-tag neighbour sidecar (`build-tag-graph`,
+25,799 tags, top 64) replaces 7.75M edge-row reads, and `tags_for_works` / `works_by_ids` /
+`summaries` sort their ids before the IN-list.
+
+Measured, caches dropped (`echo 3 > /proc/sys/vm/drop_caches`) before each run:
+
+| state | cold `/recommend` |
+| --- | --- |
+| session start | 217 s |
+| snapshot for the first pool only | 125 s |
+| + neighbour graph, sorted id walks | 103 s (repeat run 171 s — variance is I/O) |
+| **+ snapshot pools, collab and summaries** | **11.3 s** (work page 9.8 s) |
+
+Warm the same pool builds in **284 ms**. The pool's composition did not change across these
+steps (tag 558 / neighbour 600 / collab 78 / scored 1200 on seed 10057010) — only where the
+rows came from. `KINDRED_PHASES=1` prints `seed_tags=.. pool_built=..` so nothing here needs
+re-guessing.
 
 ## Traps found in the tooling itself (2026-11-07, later)
 

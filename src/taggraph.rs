@@ -168,6 +168,250 @@ impl TagGraph {
         }
         Ok(out)
     }
+
+    /// Works carrying the most of `tag_ids`, excluding `exclude`, best first.
+    ///
+    /// The id form, not the name form: the engine already holds tag ids, and asking by id means
+    /// the snapshot never has to resolve a name — no `COLLATE NOCASE` pass, no ambiguity between
+    /// two tags that differ only in case.
+    pub fn works_by_tag_ids(
+        &self,
+        tag_ids: &[u32],
+        exclude: i64,
+        limit: usize,
+    ) -> AppResult<Vec<(i64, u32)>> {
+        if tag_ids.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn()?;
+        let mut ids: Vec<i64> = tag_ids.iter().map(|t| *t as i64).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let placeholders = std::iter::repeat("?")
+            .take(ids.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "SELECT work_id, COUNT(*) AS c FROM tags
+             WHERE tag_id IN ({placeholders}) AND work_id <> ?
+             GROUP BY work_id ORDER BY c DESC, work_id ASC LIMIT ?"
+        );
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| AppError::Internal(format!("pool prepare: {}", e)))?;
+        let mut params: Vec<rusqlite::types::Value> =
+            ids.into_iter().map(rusqlite::types::Value::Integer).collect();
+        params.push(rusqlite::types::Value::Integer(exclude));
+        params.push(rusqlite::types::Value::Integer(limit as i64));
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(params), |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? as u32))
+            })
+            .map_err(|e| AppError::Internal(format!("pool query: {}", e)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| AppError::Internal(format!("pool row: {}", e)))?);
+        }
+        Ok(out)
+    }
+
+    /// Tags for many works, ascending inner order (see `Corpus::tags_for_works` for why order
+    /// matters), returned as `(tag_id, name, kind)` per work.
+    pub fn tags_for_works(
+        &self,
+        ids: &[i64],
+    ) -> AppResult<std::collections::HashMap<i64, Vec<(u32, String, String)>>> {
+        use std::collections::HashMap;
+        let mut out: HashMap<i64, Vec<(u32, String, String)>> = HashMap::new();
+        if ids.is_empty() {
+            return Ok(out);
+        }
+        let conn = self.conn()?;
+        let mut ids: Vec<i64> = ids.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        for chunk in ids.chunks(500) {
+            let placeholders = std::iter::repeat("?")
+                .take(chunk.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT work_id, tag_id, name, kind FROM tags WHERE work_id IN ({placeholders})"
+            );
+            let mut stmt = conn
+                .prepare(&sql)
+                .map_err(|e| AppError::Internal(format!("tags prepare: {}", e)))?;
+            let params: Vec<rusqlite::types::Value> = chunk
+                .iter()
+                .map(|i| rusqlite::types::Value::Integer(*i))
+                .collect();
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(params), |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)? as u32,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                })
+                .map_err(|e| AppError::Internal(format!("tags query: {}", e)))?;
+            for row in rows {
+                let (work_id, tag_id, name, kind) =
+                    row.map_err(|e| AppError::Internal(format!("tags row: {}", e)))?;
+                out.entry(work_id).or_default().push((tag_id, name, kind));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Full work rows for a page, in the caller's order.
+    pub fn works_by_ids(&self, ids: &[i64]) -> AppResult<Vec<crate::model::WorkFull>> {
+        use crate::model::{WorkFull, WorkLite};
+        let mut out: Vec<WorkFull> = Vec::with_capacity(ids.len());
+        if ids.is_empty() {
+            return Ok(out);
+        }
+        let conn = self.conn()?;
+        for chunk in ids.chunks(500) {
+            let mut sorted: Vec<i64> = chunk.to_vec();
+            sorted.sort_unstable();
+            let placeholders = std::iter::repeat("?")
+                .take(sorted.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT id, title, authors, summary, rating, word_count, hits, kudos, bookmarks,
+                        chapters_text, language, complete, updated, updated_days
+                 FROM works WHERE id IN ({placeholders})"
+            );
+            let mut stmt = conn
+                .prepare(&sql)
+                .map_err(|e| AppError::Internal(format!("works prepare: {}", e)))?;
+            let params: Vec<rusqlite::types::Value> = sorted
+                .iter()
+                .map(|i| rusqlite::types::Value::Integer(*i))
+                .collect();
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(params), |r| {
+                    let id: i64 = r.get(0)?;
+                    Ok(WorkFull {
+                        lite: WorkLite {
+                            id,
+                            title: r.get(1)?,
+                            authors: r.get(2)?,
+                            rating: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                            words: r.get::<_, Option<i64>>(5)?.unwrap_or(0).max(0) as u32,
+                            hits: r.get::<_, Option<i64>>(6)?.unwrap_or(0).max(0) as u32,
+                            kudos: r.get::<_, Option<i64>>(7)?.unwrap_or(0).max(0) as u32,
+                            bookmarks: r.get::<_, Option<i64>>(8)?.unwrap_or(0).max(0) as u32,
+                            chapters: r.get::<_, Option<String>>(9)?.unwrap_or_default(),
+                            language: r.get::<_, Option<String>>(10)?.unwrap_or_default(),
+                            complete: r.get::<_, Option<i64>>(11)?.unwrap_or(0) != 0,
+                            updated: r.get::<_, Option<String>>(12)?.unwrap_or_default(),
+                            updated_days: r.get::<_, Option<i64>>(13)?,
+                        },
+                        summary: r.get::<_, Option<String>>(3)?,
+                        url: format!("https://archiveofourown.org/works/{id}"),
+                    })
+                })
+                .map_err(|e| AppError::Internal(format!("works query: {}", e)))?;
+            let mut by_id: std::collections::HashMap<i64, WorkFull> = std::collections::HashMap::new();
+            for row in rows {
+                let w = row.map_err(|e| AppError::Internal(format!("works row: {}", e)))?;
+                by_id.insert(w.lite.id, w);
+            }
+            for id in chunk {
+                if let Some(w) = by_id.remove(id) {
+                    out.push(w);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Summaries for a set of works, ascending ids inside each chunk.
+    pub fn summaries(
+        &self,
+        ids: &[i64],
+    ) -> AppResult<std::collections::HashMap<i64, Option<String>>> {
+        use std::collections::HashMap;
+        let mut out: HashMap<i64, Option<String>> = HashMap::with_capacity(ids.len());
+        if ids.is_empty() {
+            return Ok(out);
+        }
+        let conn = self.conn()?;
+        let mut ids: Vec<i64> = ids.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        for chunk in ids.chunks(500) {
+            let placeholders = std::iter::repeat("?")
+                .take(chunk.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!("SELECT id, summary FROM works WHERE id IN ({placeholders})");
+            let mut stmt = conn
+                .prepare(&sql)
+                .map_err(|e| AppError::Internal(format!("summaries prepare: {}", e)))?;
+            let params: Vec<rusqlite::types::Value> = chunk
+                .iter()
+                .map(|i| rusqlite::types::Value::Integer(*i))
+                .collect();
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(params), |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+                })
+                .map_err(|e| AppError::Internal(format!("summaries query: {}", e)))?;
+            for row in rows {
+                let (id, summary) =
+                    row.map_err(|e| AppError::Internal(format!("summaries row: {}", e)))?;
+                out.insert(id, summary);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Works bookmarked by the same readers as `seed`, most readers first. The snapshot's copy
+    /// of the bookmark graph (180k rows), so the collab candidates cost a join over 180k rows
+    /// instead of 17 s of cold reads on the mirror.
+    pub fn collab(&self, seed: i64, limit: usize) -> AppResult<Vec<(i64, u32)>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT u2.work_id, COUNT(DISTINCT u2.user_id) AS shared
+                 FROM interactions u1
+                 JOIN interactions u2 ON u2.user_id = u1.user_id
+                 WHERE u1.work_id = ?1 AND u2.work_id <> ?1
+                 GROUP BY u2.work_id ORDER BY shared DESC, u2.work_id ASC LIMIT ?2",
+            )
+            .map_err(|e| AppError::Internal(format!("collab prepare: {}", e)))?;
+        let rows = stmt
+            .query_map(rusqlite::params![seed, limit as i64], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? as u32))
+            })
+            .map_err(|e| AppError::Internal(format!("collab query: {}", e)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| AppError::Internal(format!("collab row: {}", e)))?);
+        }
+        Ok(out)
+    }
+
+    fn conn(&self) -> AppResult<rusqlite::Connection> {
+        let Some(path) = self.snapshot.as_ref() else {
+            return Err(AppError::Internal("tag graph has no snapshot".into()));
+        };
+        let conn =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|e| AppError::Internal(format!("snapshot: {}", e)))?;
+        conn.execute_batch(
+            "PRAGMA query_only = ON; PRAGMA busy_timeout = 5000; PRAGMA cache_size = -65536;",
+        )
+        .map_err(|e| AppError::Internal(format!("snapshot pragmas: {}", e)))?;
+        Ok(conn)
+    }
 }
 
 /// Boot: a missing snapshot or sidecar is a log line, not a panic — the engine falls back.
