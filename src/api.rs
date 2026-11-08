@@ -48,7 +48,11 @@ pub fn router(state: SharedState) -> Router {
     // snapshot an answer came from.
     let cors = tower_http::cors::CorsLayer::new()
         .allow_origin(tower_http::cors::Any)
-        .allow_methods([axum::http::Method::GET, axum::http::Method::POST, axum::http::Method::HEAD])
+        .allow_methods([
+            axum::http::Method::GET,
+            axum::http::Method::POST,
+            axum::http::Method::HEAD,
+        ])
         .allow_headers(tower_http::cors::Any)
         .expose_headers([
             axum::http::HeaderName::from_static("x-kindred-mirror-version"),
@@ -65,7 +69,10 @@ pub fn router(state: SharedState) -> Router {
         .layer(middleware::from_fn_with_state(state.clone(), weak_etag))
         .layer(CompressionLayer::new())
         .layer(middleware::from_fn(trace_request))
-        .layer(middleware::from_fn_with_state(state.clone(), security_headers))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security_headers,
+        ))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -88,7 +95,6 @@ fn engine(state: &AppState) -> AppResult<Engine> {
     // reusable by an API call on the same seed, and vice versa.
     Ok(Engine::new(state.corpus.clone(), index).with_cache(state.pool_cache.clone()))
 }
-
 
 // ---------------------------------------------------------------- health
 
@@ -221,7 +227,8 @@ async fn mirror_status(State(state): State<SharedState>) -> AppResult<Response> 
         "age_days": {
             "max_updated": index.max_updated
         },
-    })).into_response())
+    }))
+    .into_response())
 }
 
 // ---------------------------------------------------------------- works
@@ -236,7 +243,10 @@ async fn work(State(state): State<SharedState>, Path(id): Path<i64>) -> AppResul
         eng.card(id)?.ok_or(AppError::WorkNotFound(id))
     })
     .await?;
-    Ok(Json(serde_json::to_value(card).map_err(|e| AppError::Internal(e.to_string()))?).into_response())
+    Ok(
+        Json(serde_json::to_value(card).map_err(|e| AppError::Internal(e.to_string()))?)
+            .into_response(),
+    )
 }
 
 async fn works_by_ids(
@@ -250,7 +260,9 @@ async fn works_by_ids(
         .take(100)
         .collect();
     if ids.is_empty() {
-        return Err(AppError::BadRequest("ids=1,2,3 is required (max 100)".into()));
+        return Err(AppError::BadRequest(
+            "ids=1,2,3 is required (max 100)".into(),
+        ));
     }
     let cards = blocking(state, move |s| {
         let eng = engine(s)?;
@@ -263,7 +275,10 @@ async fn works_by_ids(
         Ok(out)
     })
     .await?;
-    Ok(Json(serde_json::to_value(cards).map_err(|e| AppError::Internal(e.to_string()))?).into_response())
+    Ok(
+        Json(serde_json::to_value(cards).map_err(|e| AppError::Internal(e.to_string()))?)
+            .into_response(),
+    )
 }
 
 // ---------------------------------------------------------------- tags & fandoms
@@ -275,10 +290,7 @@ async fn tag(State(state): State<SharedState>, Path(id): Path<u32>) -> AppResult
 
 pub fn tag_payload(state: &AppState, id: u32) -> AppResult<serde_json::Value> {
     let index = state.index().ok_or(AppError::Warming)?;
-    let (_, name) = state
-        .corpus
-        .tag_row(id)?
-        .ok_or(AppError::TagNotFound(id))?;
+    let (_, name) = state.corpus.tag_row(id)?.ok_or(AppError::TagNotFound(id))?;
     let support = state.corpus.tag_support(id)?;
     let works = state.corpus.works_by_tag(id, 50, 0)?;
     let neighbours = state.corpus.neighbours(&[id], 20)?;
@@ -328,7 +340,11 @@ async fn tags_search(
     if query.trim().is_empty() {
         return Err(AppError::BadRequest("q= is required".into()));
     }
-    let limit: u32 = q.get("limit").and_then(|v| v.parse().ok()).unwrap_or(20).min(100);
+    let limit: u32 = q
+        .get("limit")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20)
+        .min(100);
     let tags = blocking(state, move |s| s.corpus.tags_prefix(&query, limit)).await?;
     let out: Vec<serde_json::Value> = tags
         .into_iter()
@@ -348,12 +364,21 @@ async fn fandoms(
     Query(q): Query<HashMap<String, String>>,
 ) -> AppResult<Response> {
     let index = state.index().ok_or(AppError::Warming)?;
-    let limit: usize = q.get("limit").and_then(|v| v.parse().ok()).unwrap_or(100).min(500);
+    let limit: usize = q
+        .get("limit")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(100)
+        .min(500);
     let query = q.get("q").map(|s| s.to_ascii_lowercase());
     let list: Vec<&crate::index::Fandom> = index
         .fandoms
         .iter()
-        .filter(|f| query.as_ref().map(|q| f.name.to_ascii_lowercase().contains(q)).unwrap_or(true))
+        .filter(|f| {
+            query
+                .as_ref()
+                .map(|q| f.name.to_ascii_lowercase().contains(q))
+                .unwrap_or(true)
+        })
         .take(limit)
         .collect();
     Ok(Json(json!({"fandoms": list, "total": index.fandoms.len()})).into_response())
@@ -387,7 +412,10 @@ async fn search(
         .and_then(|v| v.parse().ok())
         .unwrap_or(50)
         .clamp(1, 100);
-    let want_facets = matches!(q.get("facets").map(String::as_str), Some("1") | Some("true"));
+    let want_facets = matches!(
+        q.get("facets").map(String::as_str),
+        Some("1") | Some("true")
+    );
     let payload = blocking(state, move |s| {
         search_payload(s, &query, sort, page, limit, want_facets)
     })
@@ -475,8 +503,7 @@ pub fn search_payload(
     // One bulk read for the page's tags and summaries, not one per work: the search
     // snapshot carries no tag text, and 50 round trips per query is how a 20 ms search
     // measures 400 ms.
-    let works: Vec<&crate::model::WorkLite> =
-        ids.iter().filter_map(|id| index.work(*id)).collect();
+    let works: Vec<&crate::model::WorkLite> = ids.iter().filter_map(|id| index.work(*id)).collect();
     let page_ids: Vec<i64> = works.iter().map(|w| w.id).collect();
     let tags = state.corpus.tags_for_works(&page_ids)?;
     let summaries = state.corpus.summaries(&page_ids)?;
@@ -564,9 +591,18 @@ async fn recommend(
         return Err(AppError::BadRequest("seed= is required".into()));
     }
     let n: usize = q.get("n").and_then(|v| v.parse().ok()).unwrap_or(20);
-    let pool: usize = q.get("pool").and_then(|v| v.parse().ok()).unwrap_or(state.cfg.pool_cap as usize);
-    let tune = q.get("tune").cloned().unwrap_or_else(|| state.cfg.tune.clone());
-    let algo = q.get("algo").map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
+    let pool: usize = q
+        .get("pool")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(state.cfg.pool_cap as usize);
+    let tune = q
+        .get("tune")
+        .cloned()
+        .unwrap_or_else(|| state.cfg.tune.clone());
+    let algo = q
+        .get("algo")
+        .map(|a| a.trim().to_string())
+        .filter(|a| !a.is_empty());
     let overrides = crate::tune::parse_overrides(q.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     recommend_inner(state, headers, seed_raw, n, pool, tune, algo, overrides).await
 }
@@ -745,9 +781,9 @@ async fn rerank_handler(Json(body): Json<serde_json::Value>) -> AppResult<Respon
             .map_err(|e| AppError::BadRequest(format!("invalid spec: {e}")))?,
         None => Spec::load(),
     };
-    let weights = body
-        .get("weights")
-        .and_then(|v| serde_json::from_value::<std::collections::BTreeMap<String, f64>>(v.clone()).ok());
+    let weights = body.get("weights").and_then(|v| {
+        serde_json::from_value::<std::collections::BTreeMap<String, f64>>(v.clone()).ok()
+    });
     let weights = spec.weights(weights.as_ref());
     let out = rerank::apply(pool, &spec, &weights);
     Ok(Json(json!({
@@ -765,14 +801,59 @@ async fn trace_request(req: Request<axum::body::Body>, next: Next) -> Response {
     let path = req.uri().path().to_string();
     let started = std::time::Instant::now();
     let id = REQUEST_SEQ.fetch_add(1, Ordering::Relaxed);
+    let request_id = format!("{}-{}", std::process::id(), id);
     let mut resp = next.run(req).await;
     let ms = started.elapsed().as_millis() as u64;
     let status = resp.status().as_u16();
     tracing::info!(method = %method, path = %path, status, ms, request_id = id, "request");
-    if let Ok(v) = HeaderValue::from_str(&format!("{}-{}", std::process::id(), id)) {
+    if let Ok(v) = HeaderValue::from_str(&request_id) {
         resp.headers_mut().insert("x-request-id", v);
     }
+    // ── the id reaches the body, not only the header (estate M72-04) ──────────────────────────────
+    //
+    // `AppError::into_response` runs inside the handler, before this middleware exists, so the envelope
+    // it renders has `code` and `message` and no way to know the request. A client that reports "got
+    // WORK_NOT_FOUND" has no handle to quote; the header is not something a bug report carries. So a
+    // refusal is re-serialised here, adding the field and nothing else — the handler's decision about
+    // status, code and message is untouched, which is why this is a translation and not a second
+    // implementation.
+    if resp.status().is_client_error() || resp.status().is_server_error() {
+        resp = attach_request_id(resp, &request_id).await;
+    }
     resp
+}
+
+/// Add `error.request_id` to a JSON refusal, leaving every other byte of the answer as it was.
+async fn attach_request_id(resp: Response, request_id: &str) -> Response {
+    use axum::http::header::CONTENT_TYPE;
+
+    let is_json = resp
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("application/json"));
+    if !is_json {
+        return resp;
+    }
+
+    let (mut parts, body) = resp.into_parts();
+    let Ok(bytes) = to_bytes(body, 64 * 1024).await else {
+        // A body we cannot buffer is a body we do not reshape: an empty 500 is worse than an unlabelled one.
+        return Response::from_parts(parts, Body::empty());
+    };
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Response::from_parts(parts, Body::from(bytes));
+    };
+    if let Some(error) = value.get_mut("error").and_then(|e| e.as_object_mut()) {
+        error
+            .entry("request_id")
+            .or_insert_with(|| serde_json::json!(request_id));
+        let rendered = serde_json::to_vec(&value).unwrap_or_else(|_| bytes.to_vec());
+        // The body changed, so a Content-Length that survived the handler would truncate it.
+        parts.headers.remove(header::CONTENT_LENGTH);
+        return Response::from_parts(parts, Body::from(rendered));
+    }
+    Response::from_parts(parts, Body::from(bytes))
 }
 
 /// A weak ETag over the response body, so a repeat view of an unchanged page costs
@@ -783,11 +864,7 @@ async fn trace_request(req: Request<axum::body::Body>, next: Next) -> Response {
 /// Weak (`W/`) on purpose: this layer sits *under* gzip, so the same resource has two
 /// byte-identical-but-differently-encoded forms, which is exactly what a weak
 /// validator is defined to permit.
-async fn weak_etag(
-    State(state): State<SharedState>,
-    req: Request<Body>,
-    next: Next,
-) -> Response {
+async fn weak_etag(State(state): State<SharedState>, req: Request<Body>, next: Next) -> Response {
     use std::hash::{Hash, Hasher};
 
     let inm = req
@@ -796,11 +873,7 @@ async fn weak_etag(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
     let is_get = req.method() == Method::GET;
-    let key = format!(
-        "{}?{}",
-        req.uri().path(),
-        req.uri().query().unwrap_or("")
-    );
+    let key = format!("{}?{}", req.uri().path(), req.uri().query().unwrap_or(""));
 
     // The API is a function of (mirror, path, query) — its payload carries
     // `took_ms`, which must keep varying for the client, so hashing the body would
@@ -872,10 +945,19 @@ async fn security_headers(
             "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
         ),
     );
-    h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    h.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
     h.insert("x-frame-options", HeaderValue::from_static("DENY"));
-    h.insert("referrer-policy", HeaderValue::from_static("strict-origin-when-cross-origin"));
-    h.insert("permissions-policy", HeaderValue::from_static("interest-cohort=()"));
+    h.insert(
+        "referrer-policy",
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    h.insert(
+        "permissions-policy",
+        HeaderValue::from_static("interest-cohort=()"),
+    );
     let mirror = state
         .index()
         .map(|i| i.mirror_version.clone())
@@ -888,8 +970,126 @@ async fn security_headers(
             // A header that cannot be spelled is a header the client does not get, and a
             // silent absence is how the gate found this. Say so, and still answer.
             tracing::warn!(version = %mirror, "mirror version is not a legal header value");
-            h.insert("x-kindred-mirror-version", HeaderValue::from_static("unknown"));
+            h.insert(
+                "x-kindred-mirror-version",
+                HeaderValue::from_static("unknown"),
+            );
         }
     }
     resp
+}
+
+#[cfg(test)]
+mod refusal_envelope_tests {
+    use super::*;
+    use axum::response::IntoResponse;
+
+    async fn body_json(resp: Response) -> serde_json::Value {
+        let bytes = to_bytes(resp.into_body(), 64 * 1024).await.expect("body");
+        serde_json::from_slice(&bytes).expect("json")
+    }
+
+    #[tokio::test]
+    async fn adds_the_request_id_and_leaves_the_rest_alone() {
+        // The real refusal, not a hand-written imitation of one: a test that invents the handler's body
+        // cannot notice the handler changing it.
+        let original = AppError::WorkNotFound(7).into_response();
+        let status = original.status();
+        let before = body_json(original).await;
+        assert!(
+            before["error"]["request_id"].is_null(),
+            "the handler already sets an id, so this test proves nothing: {before}"
+        );
+
+        let shaped =
+            attach_request_id((status, Json(before.clone())).into_response(), "1234-9").await;
+        let after = body_json(shaped).await;
+
+        assert_eq!(after["error"]["request_id"], "1234-9");
+        // The handler's own decision is untouched: same code, same words.
+        assert_eq!(after["error"]["code"], before["error"]["code"]);
+        assert_eq!(after["error"]["message"], before["error"]["message"]);
+    }
+
+    #[tokio::test]
+    async fn keeps_an_id_the_handler_already_set() {
+        let response = (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": {"code": "BAD_REQUEST", "message": "x", "request_id": "from-handler"}})),
+        )
+            .into_response();
+        let shaped = attach_request_id(response, "1234-9").await;
+        assert_eq!(
+            body_json(shaped).await["error"]["request_id"],
+            "from-handler"
+        );
+    }
+
+    #[tokio::test]
+    async fn leaves_a_non_json_body_byte_identical() {
+        let response = (StatusCode::NOT_FOUND, "no such page").into_response();
+        let shaped = attach_request_id(response, "1234-9").await;
+        let bytes = to_bytes(shaped.into_body(), 4096).await.expect("body");
+        assert_eq!(&bytes[..], b"no such page");
+    }
+
+    /// The wiring, not the helper: a middleware that is called with the wrong status gate, or not called at
+    /// all, is what a client experiences — and two mutants survived when only the helper was under test.
+    #[tokio::test]
+    async fn the_middleware_puts_the_id_in_a_refusal_body() {
+        use tower::ServiceExt;
+
+        let app = axum::Router::new()
+            .route(
+                "/boom",
+                axum::routing::get(|| async { AppError::WorkNotFound(7) }),
+            )
+            .layer(middleware::from_fn(trace_request));
+
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/boom")
+                    .body(axum::body::Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        let header = resp
+            .headers()
+            .get("x-request-id")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let body = body_json(resp).await;
+        // The same id in both places, or a report cannot be joined to a log line.
+        assert_eq!(body["error"]["request_id"], header);
+        assert_eq!(body["error"]["code"], "WORK_NOT_FOUND");
+    }
+
+    /// A success response is not an envelope, and must not be reshaped into one.
+    #[tokio::test]
+    async fn a_successful_body_keeps_its_shape() {
+        use tower::ServiceExt;
+
+        let app = axum::Router::new()
+            .route(
+                "/ok",
+                axum::routing::get(|| async { Json(json!({"works": 3})) }),
+            )
+            .layer(middleware::from_fn(trace_request));
+
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/ok")
+                    .body(axum::body::Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(body_json(resp).await, json!({"works": 3}));
+    }
 }
