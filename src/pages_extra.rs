@@ -51,7 +51,7 @@ pub fn router() -> Router<SharedState> {
         .route("/api/v1/authors/similar", get(similar_authors_json))
         .route("/api/v1/taste", get(not_ported_json))
         .route("/arena/vote", get(arena_vote_page).post(arena_vote_submit))
-        .route("/arena", get(not_ported))
+        .route("/arena", get(arena_page))
         .route("/algo", get(not_ported))
         .route("/my-ranking", get(not_ported))
         .route("/skipped", get(not_ported))
@@ -2861,4 +2861,50 @@ pub async fn arena_vote_submit(
     }
     page_charge(&state, &headers);
     Redirect::to("/arena/vote?recorded=1").into_response()
+}
+/// `/arena` — the page that used to be a 410.
+///
+/// It said "this page writes reader state, and this port reads the mirror read-only" and 410'd,
+/// which stopped being true the moment `/arena/vote` existed: the writing is a file, and the
+/// page has something to offer. What is still true is that ratings are replayed offline from
+/// stored comparisons, so the page says the state out loud rather than implying a live ladder.
+pub async fn arena_page(State(state): State<SharedState>) -> Response {
+    let votes = count_votes(&votes_path(&state));
+    let rated = state
+        .state_db
+        .as_ref()
+        .map(|db| db.leaderboard(1000).map(|rows| rows.len()).unwrap_or(0))
+        .unwrap_or(0);
+    let floor = 30;
+    // The state DB stores a per-work comparison COUNT, not pairable rows: summing it gives a
+    // number that looks like "comparisons" and is not, so the page does not use it as one.
+    // What it can honestly say is how many works carry a rating and how many votes this site
+    // has collected, and that the verdict waits on judged pairs counted offline.
+    let state_line = if votes >= floor {
+        format!("{votes} votes cast here. {rated} works carry a rating, recomputed offline from stored comparisons.")
+    } else {
+        format!(
+            "{votes} votes cast here, {rated} works carry a rating. The arena refuses a verdict until it holds {floor} judged comparisons, which are counted offline by the replay — not estimated on this page."
+        )
+    };
+    let ssr = format!(
+        "<h2 class=\"heading\">The arena</h2>
+         <p class=\"lede\">Two works, one click, no account. The arena asks which of two works you would rather read, and turns
+           the answers into a rating ladder.</p>
+         <p class=\"note\">{state_line}</p>
+         <p><a class=\"cta\" href=\"/arena/vote\">Cast a vote</a>
+            <a class=\"cta cta--plain\" href=\"/leaderboard\">The current ladder</a></p>
+         <p class=\"note\">Votes are stored as one line each in a file the site can append to; ratings are recomputed
+           offline from stored comparisons, so the rating database stays read-only to the running server.
+           The rating API is <a href=\"/api/v1/arena/leaderboard\">/api/v1/arena/leaderboard</a>.</p>"
+    );
+    let boot = json!({
+        "route": "arena",
+        "kind": "arena",
+        "title": "The arena",
+        "votes": votes,
+        "floor": floor,
+        "rated_works": rated,
+    });
+    render(&state, "The arena — Kindred", &boot, &ssr)
 }

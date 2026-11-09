@@ -610,6 +610,17 @@ else
   ok "A7: a non-fandom tag gets no fandom verdict"
 fi
 
+# /arena is a page, not a 410: it used to say it wrote reader state and this port is read-only,
+# which stopped being true when the vote surface existed.
+curl -s --max-time 120 "$BASE/arena" -o /tmp/gate_arena.html -w '%{http_code}' > /tmp/gate_arena_code.txt
+if [ "$(cat /tmp/gate_arena_code.txt)" = "200" ] \
+   && grep -q 'href="/arena/vote"' /tmp/gate_arena.html \
+   && ! grep -qi "not available" /tmp/gate_arena.html; then
+  ok "ARENA: /arena explains the arena and links the vote surface instead of answering 410"
+else
+  bad "ARENA: /arena answered $(cat /tmp/gate_arena_code.txt) or still says Not available"
+fi
+
 # Vote UI: two works, a recorded preference, and refusals that name the problem.
 # The arm removes the row it wrote, so a gate run does not inflate the count the arena
 # needs to clear its floor of 30.
