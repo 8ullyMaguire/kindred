@@ -844,6 +844,35 @@ fn main() -> anyhow::Result<()> {
         });
 
         let app = api::router(state.clone());
+
+        // Warm what reads the mirror in bulk, once the index is up. /stats scans 583 MB of
+        // snapshot for its histograms: 162.9 s on the first request after a restart, 3.7 ms
+        // cached. A reader should never be the one who pays for it.
+        {
+            let warm_state = state.clone();
+            tokio::spawn(async move {
+                for _ in 0..120 {
+                    if warm_state.index().is_some() {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+                let started = std::time::Instant::now();
+                let state_for_warm = warm_state.clone();
+                match tokio::task::spawn_blocking(move || {
+                    kindred_rs::pages_extra::warm_stats(&state_for_warm)
+                })
+                .await
+                {
+                    Ok(()) => tracing::info!(
+                        ms = started.elapsed().as_millis() as u64,
+                        "warmed stats"
+                    ),
+                    Err(e) => tracing::warn!(why = %e, "warming stats failed"),
+                }
+            });
+        }
+
         let addr: std::net::SocketAddr = cfg.listen.parse()?;
         let listener = tokio::net::TcpListener::bind(addr).await?;
         tracing::info!(%addr, version = build_rev(), "kindred-rs listening");

@@ -26,13 +26,16 @@ pub struct Corpus {
     types: RwLock<HashMap<TagId, String>>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Counts {
     pub works: u64,
     pub tags: u64,
     pub interactions: u64,
     pub cooccurrence_edges: u64,
 }
+
+static COUNTS_CACHE: std::sync::Mutex<Option<(std::time::Instant, Counts)>> =
+    std::sync::Mutex::new(None);
 
 impl Corpus {
     /// `max(last_updated)@count`, the snapshot's own name.
@@ -197,8 +200,31 @@ impl Corpus {
         f(&conn).map_err(AppError::Db)
     }
 
+    /// The cached counts, without computing them. A page that would otherwise wait for the
+    /// scan can render what it has and say so.
+    pub fn counts_cached() -> Option<Counts> {
+        let g = COUNTS_CACHE.lock().ok()?;
+        let (at, c) = g.as_ref()?;
+        if at.elapsed() < std::time::Duration::from_secs(600) {
+            Some(c.clone())
+        } else {
+            None
+        }
+    }
+
+    /// Cached for ten minutes: three `COUNT(*)`s over the mirror measured 19.1 s cold
+    /// (`/home/alvaro/kindling-data/ao3_metadata.db`: 116,433 works, 650,003 tags, 180,697
+    /// interactions), which put /stats past a 45 s timeout. These numbers change once a night
+    /// when the ingest runs, so a stale window of minutes cannot mislead anyone.
     pub fn counts(&self) -> AppResult<Counts> {
-        self.with(|c| {
+        if let Ok(g) = COUNTS_CACHE.lock() {
+            if let Some((at, c)) = g.as_ref() {
+                if at.elapsed() < std::time::Duration::from_secs(600) {
+                    return Ok(c.clone());
+                }
+            }
+        }
+        let fresh = self.with(|c| {
             let works = c.query_row("SELECT COUNT(*) FROM works", [], |r| r.get::<_, i64>(0))?;
             let tags = c.query_row("SELECT COUNT(*) FROM tags", [], |r| r.get::<_, i64>(0))?;
             let interactions =
@@ -209,7 +235,11 @@ impl Corpus {
                 interactions: interactions as u64,
                 cooccurrence_edges: 0,
             })
-        })
+        })?;
+        if let Ok(mut g) = COUNTS_CACHE.lock() {
+            *g = Some((std::time::Instant::now(), fresh.clone()));
+        }
+        Ok(fresh)
     }
 
     pub fn work(&self, id: WorkId) -> AppResult<Option<WorkFull>> {

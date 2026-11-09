@@ -610,6 +610,41 @@ else
   ok "A7: a non-fandom tag gets no fandom verdict"
 fi
 
+# Theme pages must not claim a tag count they cannot show. /themes/255 rendered a heading, the
+# stored size "60 tags", and "Nothing to list here yet." — the member table was never filled for
+# that family. The page now prints the count it actually has, and names the gap.
+STATE_DB=${KINDRED_STATE_DB:-/var/lib/kindred/kindred.db}
+if command -v sqlite3 >/dev/null 2>&1 && [ -r "$STATE_DB" ]; then
+  empty_fam=$(sqlite3 -readonly "$STATE_DB" "SELECT f.id FROM tag_family f WHERE NOT EXISTS (SELECT 1 FROM tag_family_member m WHERE m.family=f.id) AND f.size > 0 LIMIT 1;" 2>/dev/null)
+  full_fam=$(sqlite3 -readonly "$STATE_DB" "SELECT f.id FROM tag_family f JOIN tag_family_member m ON m.family=f.id GROUP BY f.id HAVING COUNT(*) >= 3 ORDER BY COUNT(*) DESC LIMIT 1;" 2>/dev/null)
+  if [ -n "$empty_fam" ]; then
+    code=$(curl -s -o /tmp/gate_theme_empty.html -w '%{http_code}' --max-time 120 "$BASE/themes/$empty_fam")
+    stored=$(sqlite3 -readonly "$STATE_DB" "SELECT size FROM tag_family WHERE id=$empty_fam;")
+    if [ "$code" = "200" ] \
+       && ! grep -q ">${stored} tags<" /tmp/gate_theme_empty.html \
+       && grep -q "none of its members are recorded" /tmp/gate_theme_empty.html; then
+      ok "THEME: /themes/$empty_fam (stored size $stored, zero members) names the gap instead of claiming a count"
+    else
+      bad "THEME: /themes/$empty_fam answered $code without naming the missing members"
+    fi
+  else
+    skip "THEME: no family with a stored size and zero members"
+  fi
+  if [ -n "$full_fam" ]; then
+    code=$(curl -s -o /tmp/gate_theme_full.html -w '%{http_code}' --max-time 120 "$BASE/themes/$full_fam")
+    shown=$(grep -o "[0-9]* tags" /tmp/gate_theme_full.html | head -1 | grep -o "[0-9]*")
+    if [ "$code" = "200" ] && [ -n "$shown" ] && [ "$shown" -ge 3 ]; then
+      ok "THEME: /themes/$full_fam lists $shown tags"
+    else
+      bad "THEME: /themes/$full_fam answered $code showing '$shown' tags"
+    fi
+  else
+    skip "THEME: no family with three recorded members"
+  fi
+else
+  skip "THEME: no readable state DB for the family arms"
+fi
+
 # /arena is a page, not a 410: it used to say it wrote reader state and this port is read-only,
 # which stopped being true when the vote surface existed.
 curl -s --max-time 120 "$BASE/arena" -o /tmp/gate_arena.html -w '%{http_code}' > /tmp/gate_arena_code.txt

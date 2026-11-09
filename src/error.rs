@@ -11,6 +11,10 @@ pub enum AppError {
     WorkNotFound(i64),
     #[error("tag {0} is not in the mirror")]
     TagNotFound(u32),
+    /// A page or record the client named that has no row: a theme id, a shelf, a vanity path.
+    /// Distinct from TagNotFound/WorkNotFound because the answer is a page-level 404.
+    #[error("not found: {0}")]
+    NotFound(String),
     #[error("invalid seed {0:?}; expected ao3_work:<id> or a bare numeric id")]
     InvalidSeed(String),
     #[error("{0}")]
@@ -37,6 +41,7 @@ impl AppError {
         match self {
             AppError::WorkNotFound(_) => "WORK_NOT_FOUND",
             AppError::TagNotFound(_) => "TAG_NOT_FOUND",
+            AppError::NotFound(_) => "NOT_FOUND",
             AppError::InvalidSeed(_) => "INVALID_SEED",
             AppError::BadRequest(_) => "BAD_REQUEST",
             AppError::RateLimited(_) => "RATE_LIMITED",
@@ -50,9 +55,10 @@ impl AppError {
 
     pub fn status(&self) -> StatusCode {
         match self {
-            AppError::WorkNotFound(_) | AppError::TagNotFound(_) | AppError::RouteNotFound => {
-                StatusCode::NOT_FOUND
-            }
+            AppError::WorkNotFound(_)
+            | AppError::TagNotFound(_)
+            | AppError::RouteNotFound
+            | AppError::NotFound(_) => StatusCode::NOT_FOUND,
             AppError::InvalidSeed(_) | AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
             AppError::RateLimited(_) => StatusCode::TOO_MANY_REQUESTS,
             AppError::Warming | AppError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,

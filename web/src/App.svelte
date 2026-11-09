@@ -38,8 +38,18 @@
       '/themes', '/leaderboard', '/rank', '/eval', '/mirror', '/arena', '/algo',
       '/my-ranking', '/skipped', '/choose', '/related', '/new', '/block',
       '/profiles', '/profile', '/crawl',
+      // Routes the server renders that this list forgot. Missing one does not 404 at the edge:
+      // the server sends the page, the SPA mounts, and "This page does not exist" replaces the
+      // content a second later. /stats did exactly that while curl answered 200.
+      '/stats', '/today', '/room', '/mix', '/opposing', '/disagree', '/feed', '/sitemap',
     ];
     if (listPrefixes.some((p) => path === p || path.startsWith(p + '/'))) {
+      return { name: 'list', params: { path } };
+    }
+    // The server is authoritative. If it shipped a payload for this path, the SPA renders that
+    // payload instead of claiming the page does not exist — which is how a forgotten prefix
+    // turned a working page into a 404 after hydration.
+    if (initialBoot && initialBoot.page === path) {
       return { name: 'list', params: { path } };
     }
     const w = params(path, '/works/:id');

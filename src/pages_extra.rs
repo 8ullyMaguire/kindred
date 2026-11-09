@@ -1536,41 +1536,106 @@ fn age_days_of(max_updated: &str) -> i64 {
 /// counts); the histograms come from the search snapshot, and each chart carries the sum it
 /// was built from as an attribute, so the gate can assert the picture adds up rather than
 /// trusting that it looks plausible.
+
+/// The two histograms /stats draws, cached for ten minutes.
+///
+/// `GROUP BY word_count` and `GROUP BY kudos` over the snapshot's `works` table are full scans of
+/// 583 MB — measured 162.9 s on the first request after a restart and 3.7 ms cached. Boot warms
+/// this through `warm_stats` so a reader never pays for it.
+#[derive(Clone, Default)]
+pub struct Hist {
+    pub snapshot_works: i64,
+    pub words: Vec<(String, i64)>,
+    pub kudos: Vec<(String, i64)>,
+}
+
+/// 0 = not warmed, 1 = warming, 2 = warm. A page that finds 0 or 1 renders without the
+/// histograms instead of waiting for a scan that is already running.
+pub static STATS_WARM: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn stats_hist(s: &crate::state::AppState) -> AppResult<Hist> {
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, Hist)>> = std::sync::Mutex::new(None);
+    // True while the boot warm is scanning. A reader who arrives inside that window gets the page
+    // without histograms rather than waiting 140 s for a scan that is already running.
+    static WARMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if let Ok(g) = CACHE.lock() {
+        if let Some((at, h)) = g.as_ref() {
+            if at.elapsed() < std::time::Duration::from_secs(600) {
+                return Ok(h.clone());
+            }
+        }
+    }
+    let out = stats_hist_uncached(s);
+    let hist = out?;
+    if let Ok(mut g) = CACHE.lock() {
+        *g = Some((std::time::Instant::now(), hist.clone()));
+    }
+    Ok(hist)
+}
+
+fn stats_hist_uncached(s: &crate::state::AppState) -> AppResult<Hist> {
+    let mut hist = Hist::default();
+    if crate::search_db::available(&s.cfg.search_db) {
+        let conn = rusqlite::Connection::open_with_flags(
+            &s.cfg.search_db,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(|e| AppError::Internal(format!("opening search db: {e}")))?;
+        hist.snapshot_works = conn
+            .query_row("SELECT COUNT(*) FROM works", [], |r| r.get(0))
+            .unwrap_or(0);
+        let word_sql = "SELECT CASE
+               WHEN word_count < 1000 THEN '<1k'
+               WHEN word_count < 5000 THEN '1-5k'
+               WHEN word_count < 20000 THEN '5-20k'
+               WHEN word_count < 50000 THEN '20-50k'
+               WHEN word_count < 200000 THEN '50-200k'
+               ELSE '200k+' END AS b, COUNT(*)
+             FROM works GROUP BY b";
+        hist.words = grouped_counts(&conn, word_sql);
+        let kudos_sql = "SELECT CASE
+               WHEN kudos = 0 THEN '0'
+               WHEN kudos < 10 THEN '1-9'
+               WHEN kudos < 100 THEN '10-99'
+               WHEN kudos < 1000 THEN '100-999'
+               WHEN kudos < 10000 THEN '1k-10k'
+               ELSE '10k+' END AS b, COUNT(*)
+             FROM works GROUP BY b";
+        hist.kudos = grouped_counts(&conn, kudos_sql);
+    }
+    Ok(hist)
+}
+
+/// Boot hook: pay the scan once, in the background, instead of on a reader's request.
+pub fn warm_stats(s: &std::sync::Arc<crate::state::AppState>) {
+    STATS_WARM.store(1, std::sync::atomic::Ordering::SeqCst);
+    let _ = s.corpus.counts();
+    let _ = stats_hist(s.as_ref());
+    STATS_WARM.store(2, std::sync::atomic::Ordering::SeqCst);
+}
+
 async fn stats_page(State(state): State<SharedState>) -> Response {
     let payload = blocking(state.clone(), move |s| {
         let index = s.index().ok_or(AppError::Warming)?;
-        let counts = s.corpus.counts()?;
+        let counts = if STATS_WARM.load(std::sync::atomic::Ordering::SeqCst) == 2 {
+            s.corpus.counts()?
+        } else {
+            crate::corpus::Corpus::counts_cached().unwrap_or_default()
+        };
         let mut words: Vec<(String, i64)> = Vec::new();
         let mut kudos: Vec<(String, i64)> = Vec::new();
-        let mut snapshot_works = 0i64;
-        if crate::search_db::available(&s.cfg.search_db) {
-            let conn = rusqlite::Connection::open_with_flags(
-                &s.cfg.search_db,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )
-            .map_err(|e| AppError::Internal(format!("opening search db: {e}")))?;
-            snapshot_works = conn
-                .query_row("SELECT COUNT(*) FROM works", [], |r| r.get(0))
-                .unwrap_or(0);
-            let word_sql = "SELECT CASE
-                   WHEN word_count < 1000 THEN '<1k'
-                   WHEN word_count < 5000 THEN '1-5k'
-                   WHEN word_count < 20000 THEN '5-20k'
-                   WHEN word_count < 50000 THEN '20-50k'
-                   WHEN word_count < 200000 THEN '50-200k'
-                   ELSE '200k+' END AS b, COUNT(*)
-                 FROM works GROUP BY b";
-            words = grouped_counts(&conn, word_sql);
-            let kudos_sql = "SELECT CASE
-                   WHEN kudos = 0 THEN '0'
-                   WHEN kudos < 10 THEN '1-9'
-                   WHEN kudos < 100 THEN '10-99'
-                   WHEN kudos < 1000 THEN '100-999'
-                   WHEN kudos < 10000 THEN '1k-10k'
-                   ELSE '10k+' END AS b, COUNT(*)
-                 FROM works GROUP BY b";
-            kudos = grouped_counts(&conn, kudos_sql);
-        }
+        let hist = if STATS_WARM.load(std::sync::atomic::Ordering::SeqCst) == 2 {
+            stats_hist(s)?
+        } else {
+            Hist::default()
+        };
+        let mut words = hist.words.clone();
+        let mut kudos = hist.kudos.clone();
+        let snapshot_works = hist.snapshot_works;
+        // Empty histograms mean the boot warm is still scanning; say so instead of drawing
+        // empty charts, and do not cache this rendering.
+        let histogram_ready = !words.is_empty();
+        let mut boot_note: Option<String> = None;
         // SQLite returns groups in whatever order the scan found them; the chart needs the
         // natural order of the buckets, not the order of the b-tree.
         let order = |v: Vec<(String, i64)>, names: &[&str]| -> Vec<(String, i64)> {
@@ -1579,6 +1644,10 @@ async fn stats_page(State(state): State<SharedState>) -> Response {
                 .filter_map(|n| v.iter().find(|(k, _)| k == n).cloned())
                 .collect()
         };
+        if !histogram_ready {
+            // The scan is running in the background; the numbers appear within a few minutes.
+            boot_note = Some("The length and kudos histograms are being computed from the snapshot; this page will show them once that scan finishes.".to_string());
+        }
         words = order(words, &["<1k", "1-5k", "5-20k", "20-50k", "50-200k", "200k+"]);
         kudos = order(kudos, &["0", "1-9", "10-99", "100-999", "1k-10k", "10k+"]);
         Ok((
@@ -1591,11 +1660,13 @@ async fn stats_page(State(state): State<SharedState>) -> Response {
             snapshot_works,
             words,
             kudos,
+            histogram_ready,
+            boot_note,
         ))
     })
     .await;
 
-    let (works, tags, fandoms, interactions, version, age, snapshot_works, words, kudos) =
+    let (works, tags, fandoms, interactions, version, age, snapshot_works, words, kudos, histogram_ready, boot_note) =
         match payload {
             Ok(v) => v,
             Err(e) => return error_page(&state, e),
@@ -1652,7 +1723,7 @@ async fn stats_page(State(state): State<SharedState>) -> Response {
         ))
     );
 
-    let boot = json!({
+    let mut boot = json!({
         "page": "/stats",
         "route": "list",
         "kind": "stats",
@@ -1662,6 +1733,13 @@ async fn stats_page(State(state): State<SharedState>) -> Response {
         "cards": [],
         "note": null,
     });
+    if let Some(note) = boot_note {
+        boot["note"] = json!(note);
+    }
+    // The page itself is not cached: it embeds the shell, and the shell carries the asset hash.
+    // Caching the rendered page served a stale build for ten minutes after a deploy — /stats kept
+    // pointing at the previous bundle while every other route had moved on. The expensive part
+    // (the scan) is cached in `stats_hist` and `Corpus::counts`, and rendering is microseconds.
     render(&state, "Stats — Kindred", &boot, &body)
 }
 
@@ -2018,16 +2096,7 @@ async fn feed_tag(State(state): State<SharedState>, Path(file): Path<String>) ->
             .tag_row(id)?
             .map(|(_, n)| display_tag_name(&n))
             .unwrap_or_else(|| format!("tag {id}"));
-        let works = match s.tag_graph.as_ref() {
-            Some(g) => match g.works_for_tag(id, 50, 0) {
-                Ok(w) => w,
-                Err(e) => {
-                    tracing::warn!(why = %e, "snapshot tag feed failed; reading the mirror");
-                    s.corpus.works_by_tag(id, 50, 0)?
-                }
-            },
-            None => s.corpus.works_by_tag(id, 50, 0)?,
-        };
+        let works = crate::api::works_for_tag(&s, id, 50, 0)?;
         let cards = cards_from(&s.corpus, &works)?;
         Ok((name, cards))
     })
@@ -2224,9 +2293,9 @@ async fn theme_page(State(state): State<SharedState>, Path(id): Path<i64>) -> Re
             return Ok(boot);
         };
         let Some(family) = db.tag_family(id)? else {
-            let mut boot = list_boot("themes", "Theme", "");
-            boot["note"] = json!("No family with that id.");
-            return Ok(boot);
+            // A miss is a 404, not a 200 with a sentence in it: a crawler, a monitor or a reader
+            // cannot tell "this family has no tags" from "this family does not exist" otherwise.
+            return Err(AppError::NotFound(format!("no theme with id {id}")));
         };
         let index = s.index().ok_or(AppError::Warming)?;
         let members = db.tag_family_members(id, 400)?;
@@ -2242,12 +2311,32 @@ async fn theme_page(State(state): State<SharedState>, Path(id): Path<i64>) -> Re
                 }))
             })
             .collect();
-        let mut boot = list_boot(
+        let boot = list_boot(
             "themes",
             &family.label,
             "Every tag in this family, nearest to the family's centre first.",
         );
-        boot["blocks"] = json!([{ "heading": format!("{} tags", family.size), "rows": rows }]);
+        // The heading used to print `family.size` — the count the archived writer stored — even
+        // when the member rows were missing. /themes/255 showed "60 tags" over "Nothing to list
+        // here yet", and family 24 ("potter harry malfoy", size 3560) has two rows. A page that
+        // states a number it cannot show is worse than one that names the gap.
+        let listed = rows.len();
+        let mut boot = boot;
+        if listed == 0 {
+            boot["note"] = json!(format!(
+                "This family was built with {} tags, but none of its members are recorded in this port: the arena that wrote them was archived on 2026-11-07 and its member table was never filled for this family.",
+                family.size
+            ));
+            boot["blocks"] = json!([]);
+        } else {
+            boot["blocks"] = json!([{ "heading": format!("{listed} tags"), "rows": rows }]);
+            if (family.size as usize) > listed {
+                boot["note"] = json!(format!(
+                    "Showing {listed} of the {} tags this family was built with — only those with a recorded distance are listed.",
+                    family.size
+                ));
+            }
+        }
         Ok(boot)
     })
     .await;

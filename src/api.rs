@@ -323,11 +323,27 @@ async fn tag(State(state): State<SharedState>, Path(id): Path<u32>) -> AppResult
     Ok(Json(payload).into_response())
 }
 
+/// The top works carrying one tag.
+///
+/// The mirror answers this with a join over `work_tags` plus `ORDER BY kudos`, which measured
+/// 60 s on a popular tag and 95 s under load — every /tags/{id} page, its API and its feed were
+/// paying it. The snapshot carries the same columns and an index on `tag_id`, so it answers
+/// first and the mirror is the fallback, not the path.
+pub fn works_for_tag(state: &AppState, id: u32, limit: u32, offset: u32) -> AppResult<Vec<crate::model::WorkFull>> {
+    if let Some(g) = state.tag_graph.as_ref() {
+        match g.works_for_tag(id, limit, offset) {
+            Ok(works) => return Ok(works),
+            Err(e) => tracing::warn!(why = %e, tag = id, "snapshot tag works failed; reading the mirror"),
+        }
+    }
+    state.corpus.works_by_tag(id, limit, offset)
+}
+
 pub fn tag_payload(state: &AppState, id: u32) -> AppResult<serde_json::Value> {
     let index = state.index().ok_or(AppError::Warming)?;
     let (_, name) = state.corpus.tag_row(id)?.ok_or(AppError::TagNotFound(id))?;
     let support = state.corpus.tag_support(id)?;
-    let works = state.corpus.works_by_tag(id, 50, 0)?;
+    let works = works_for_tag(state, id, 50, 0)?;
     let neighbours = state.corpus.neighbours(&[id], 20)?;
     let work_ids: Vec<i64> = works.iter().map(|w| w.lite.id).collect();
     let summaries = state.corpus.summaries(&work_ids)?;

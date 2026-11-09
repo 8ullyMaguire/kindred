@@ -593,6 +593,13 @@ impl Engine {
     }
 }
 
+/// `TAGS_PER_CARD` bounds what a card prints.
+///
+/// A tag page lists 50 works and each AO3 work carries ~65 tags, so the page rendered 3,254 tag
+/// links and 1,046,361 bytes — 7.4 s warm, on a route that should be a list. Eight per card is
+/// what a reader scans; the work page still carries the full set.
+const TAGS_PER_CARD: usize = 8;
+
 pub fn card_from(work: &WorkLite, tags: Vec<TagRef>, summary: Option<String>) -> WorkCard {
     let mut fandoms = Vec::new();
     let mut relationships = Vec::new();
@@ -622,12 +629,20 @@ pub fn card_from(work: &WorkLite, tags: Vec<TagRef>, summary: Option<String>) ->
         group.dedup_by(|a, b| a.id == b.id);
     }
 
+    // Relationships and characters are what a reader scans for, so they get the budget first.
+    let mut budget = TAGS_PER_CARD;
+    let mut take = |v: &mut Vec<TagRef>| {
+        let n = v.len().min(budget);
+        v.truncate(n);
+        budget -= n;
+        v.clone()
+    };
     let mut all = Vec::new();
-    all.extend(relationships.iter().cloned());
-    all.extend(characters.iter().cloned());
-    all.extend(freeforms.iter().cloned());
-    all.extend(warnings.iter().cloned());
-    all.extend(categories.iter().cloned());
+    all.extend(take(&mut relationships));
+    all.extend(take(&mut characters));
+    all.extend(take(&mut freeforms));
+    all.extend(take(&mut warnings));
+    all.extend(take(&mut categories));
 
     WorkCard {
         id: work.id,
