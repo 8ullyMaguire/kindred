@@ -67,9 +67,12 @@ if [ -n "$works" ] && [ "$works" -gt 1000 ]; then ok "works=$works"; else bad "w
 # One probe, retried: a single connection failure at gate start reported three header
 # failures at once, which reads as "the middleware is gone" when the truth is "the socket
 # was not there yet". A header check must fail on the header, not on the transport.
+# The probe is /health, not /stats: every response carries the middleware's headers, and /stats is
+# a cold aggregation that has blocked past the budget on first contact — which then read as three
+# missing headers at once. A header check must fail on the header.
 hdr=""
 for attempt in 1 2 3; do
-  hdr=$(curl -sI --max-time 90 "$BASE/api/v1/stats")
+  hdr=$(curl -sI --max-time 90 "$BASE/api/v1/health")
   hasi "$hdr" 'content-security-policy:' && break
   sleep 2
 done
@@ -82,9 +85,11 @@ hasi "$hdr" 'x-content-type-options: nosniff' && ok "nosniff" || bad "no nosniff
 [ "$(code "$BASE/api/v1/mirror/status")" = "200" ] && ok "mirror status" || bad "mirror status"
 # The search snapshot is 505 MB and page-faults on first touch: 0.23 s once warm,
 # tens of seconds cold on this disk. Two attempts, or the gate measures the page cache.
+tags_t0=$(date +%s)
 tags_code=$(code "$BASE/api/v1/tags?q=slow%20burn")
 [ "$tags_code" = "200" ] || { sleep 5; tags_code=$(code "$BASE/api/v1/tags?q=slow%20burn"); }
-[ "$tags_code" = "200" ] && ok "tag search" || bad "tag search (answered $tags_code)"
+tags_s=$(( $(date +%s) - tags_t0 ))
+[ "$tags_code" = "200" ] && ok "tag search (${tags_s}s)" || bad "tag search (answered $tags_code after ${tags_s}s)"
 [ "$(code "$BASE/api/v1/tags?q=")" = "400" ] && ok "empty tag query is 400" || bad "empty tag query not 400"
 [ "$(code "$BASE/api/v1/fandoms?limit=5")" = "200" ] && ok "fandoms" || bad "fandoms"
 [ "$(code "$BASE/api/v1/search?q=worm")" = "200" ] && ok "search" || bad "search"
@@ -264,8 +269,16 @@ if [ -f "$COPY" ]; then
   fi
   has "$par" 'max |dmu|' && ok "arena parity reports its deltas" || bad "arena parity printed no deltas"
   # And the pages that write must still say no.
+  # /arena was a 410 while the port read the mirror read-only. Voting writes one line per vote to
+  # a file, so the page ships; what must stay true is that it names the state it is in rather than
+  # implying a live ladder. (This arm asserted the 410 for a release after the page shipped — it
+  # only ran on hosts that happened to have a state DB copy, which is how a stale arm survives.)
   w=$(code "$BASE/arena")
-  [ "$w" = "410" ] && ok "writer routes still refuse (410)" || bad "writer route /arena answered $w"
+  [ "$w" = "200" ] && ok "the arena page answers (it stopped being a 410 when voting shipped)" \
+    || bad "the arena page answered $w"
+  has "$(curl -s --max-time 60 "$BASE/arena")" 'cast here' \
+    && ok "the arena page says how many votes it holds" \
+    || bad "the arena page does not say how many votes it holds"
 else
   skip "arena parity (no state DB copy at $COPY)"
 fi

@@ -39,7 +39,7 @@ LIVE_DB="${KINDRED_STATE_DB_LIVE:-/var/lib/kindred/kindred.db}"
 BASE="${KINDRED_BASE:-http://127.0.0.1:8030}"
 WEB_DIR="${KINDRED_WEB_DIR:-/home/alvaro/kindred-rs-web}"
 BIN="${KINDRED_BIN:-/usr/local/bin/kindred-rs}"
-TMP="$(mktemp -d /tmp/kindred-drill.XXXXXX)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/kindred-drill.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
 echo "drill: source ${LIVE_DB} ($(du -h "$LIVE_DB" | cut -f1))"
@@ -50,8 +50,15 @@ echo "drill: source ${LIVE_DB} ($(du -h "$LIVE_DB" | cut -f1))"
 # `immutable=1`), and .backup needs to open the source normally. Fall back to sudo
 # for the snapshot only: the restored copy is then handed back to this user so the
 # rest of the drill runs unprivileged.
-if ! sqlite3 "$LIVE_DB" ".backup '$TMP/restored.db'" 2>/dev/null; then
-  sudo -n sqlite3 "$LIVE_DB" ".backup '$TMP/restored.db'"
+#
+# Each attempt is bounded. Without `timeout` the operator's connection does not fail
+# on the unreadable DB — it WAITS on a lock — so the `||` fallback never fired and the
+# drill hung until the gate was killed by hand (measured: >300 s, 0-byte copy). And the
+# privileged path opens `-readonly`: this snapshot only reads, and a read-write
+# connection blocks behind whatever holds the WAL.
+snap() { sqlite3 "$1" ".timeout 15000" ".backup '$TMP/restored.db'"; }
+if ! timeout 25 bash -c "$(declare -f snap); TMP='$TMP'; snap '$LIVE_DB'" 2>/dev/null; then
+  sudo -n sqlite3 -readonly "$LIVE_DB" ".timeout 15000" ".backup '$TMP/restored.db'"
   sudo -n chown "$(id -u):$(id -g)" "$TMP/restored.db"
 fi
 echo "drill: restored copy $(du -h "$TMP/restored.db" | cut -f1)"
