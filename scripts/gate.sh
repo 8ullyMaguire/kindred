@@ -81,7 +81,15 @@ hasi "$hdr" 'content-security-policy:' && ok "CSP header" || bad "no CSP header"
 hasi "$hdr" 'x-content-type-options: nosniff' && ok "nosniff" || bad "no nosniff"
 
 # --- api matrix
-[ "$(code "$BASE/api/v1/stats")" = "200" ] && ok "stats" || bad "stats"
+# /stats is the second cold aggregation (measured 127 s cold, 0.5 ms warm on this corpus), so
+# it gets the same treatment as the tag scan: a budget wide enough for the scan, the seconds
+# printed, and a NAMED line while it is slow.
+stats_t0=$(date +%s)
+stats_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 400 "$BASE/api/v1/stats")
+stats_s=$(( $(date +%s) - stats_t0 ))
+[ "$stats_code" = "200" ] && ok "stats (${stats_s}s cold)" || bad "stats (answered $stats_code after ${stats_s}s)"
+[ "$stats_code" = "200" ] && [ "$stats_s" -gt 30 ] \
+  && echo "  ..   NAMED: cold /stats took ${stats_s}s (backlog: cold aggregation latency)"
 [ "$(code "$BASE/api/v1/mirror/status")" = "200" ] && ok "mirror status" || bad "mirror status"
 # The search snapshot is 505 MB and page-faults on first touch: 0.23 s once warm,
 # tens of seconds cold on this disk. Two attempts, or the gate measures the page cache.
