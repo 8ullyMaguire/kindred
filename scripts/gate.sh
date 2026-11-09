@@ -1357,7 +1357,9 @@ if [ "$(code "$BASE/algo")" = "200" ]; then
   [ "$(code "$BASE/profiles")" = "200" ] && ok "carve-out /profiles (Go writer)" || bad "carve-out /profiles"
   [ "$(code "$BASE/api/v1/taste")" != "410" ] && ok "carve-out /api/v1/taste (Go writer)" || bad "taste carve-out missing"
 else
-  [ "$(code "$BASE/arena")" = "410" ] && ok "arena refused with 410" || bad "arena not 410"
+  # /arena is NOT in this class: it stopped being a writer route when /arena/vote shipped (the
+  # write is one line appended to a file), and it answers 200 in both worlds. The arena section
+  # above asserts the page and its honesty line.
   [ "$(code "$BASE/algo")" = "410" ] && ok "algo refused with 410" || bad "algo not 410"
   [ "$(code "$BASE/api/v1/taste")" = "410" ] && ok "taste refused with 410" || bad "taste not 410"
 fi
