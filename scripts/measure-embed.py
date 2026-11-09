@@ -18,6 +18,8 @@ Usage: measure-embed.py [BASE] [N_SEEDS] [WEIGHT]
 import json
 import sqlite3
 import sys
+import time
+import urllib.error
 import urllib.request
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8030"
@@ -27,8 +29,19 @@ DB = "/home/alvaro/.cache/kindred-rs/search.db"
 
 
 def get(path):
-    with urllib.request.urlopen(BASE + path, timeout=600) as r:
-        return json.load(r)
+    # The server rate-limits per address and answers 429 with Retry-After; a measurement that
+    # dies on its own limiter is measuring the limiter, so wait and continue.
+    for attempt in range(12):
+        try:
+            with urllib.request.urlopen(BASE + path, timeout=600) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code != 429:
+                raise
+            wait = int(e.headers.get("Retry-After") or "10")
+            print(f"  429, waiting {wait}s", flush=True)
+            time.sleep(min(wait, 120))
+    raise SystemExit("NO VERDICT: the server rate-limited the measurement for 12 retries")
 
 
 def seeds():

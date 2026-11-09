@@ -54,7 +54,10 @@
     const e = meta?.embed;
     if (!e) return null;
     if (e.applied) {
-      return `Ranked with a semantic lean of ${Number(e.weight).toFixed(2)} over ${e.works} works — text vectors, not just tags.`;
+      const cover = e.of > 0 && e.hits === e.of
+        ? `text vectors on all ${e.of} candidates`
+        : `text vectors on ${e.hits ?? 0} of ${e.of ?? 0} candidates; the rest rank on tags alone`;
+      return `Ranked with a semantic lean of ${Number(e.weight).toFixed(2)} — ${cover}.`;
     }
     return `No semantic lean on this ranking: ${e.reason || 'no embeddings'}.`;
   });

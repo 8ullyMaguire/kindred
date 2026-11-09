@@ -901,10 +901,18 @@ pub(crate) fn embed_sentence(meta: &Value) -> String {
     let applied = e.get("applied").and_then(|v| v.as_bool()).unwrap_or(false);
     if applied {
         let weight = e.get("weight").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let works = e.get("works").and_then(|v| v.as_u64()).unwrap_or(0);
+        let hits = e.get("hits").and_then(|v| v.as_u64()).unwrap_or(0);
+        let of = e.get("of").and_then(|v| v.as_u64()).unwrap_or(0);
+        // Coverage, not the size of the sidecar: "over 16,619 works" reads as a claim about the
+        // ranking when 99,814 works in this pool had no vector at all.
+        let cover = if of > 0 && hits == of {
+            format!("text vectors on all {of} candidates")
+        } else {
+            format!("text vectors on {hits} of {of} candidates; the rest rank on tags alone")
+        };
         format!(
             "<p class=\"note embed\" data-embed=\"applied\">Ranked with a semantic lean of \
-             {weight:.2} over {works} works — text vectors, not just tags. \
+             {weight:.2} — {cover}. \
              <a href=\"?embed=0\">Rank on tags alone</a>.</p>"
         )
     } else {

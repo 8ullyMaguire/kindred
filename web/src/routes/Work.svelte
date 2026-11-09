@@ -122,8 +122,10 @@
     {#if meta?.embed}
       <p class="note embed" data-embed={meta.embed.applied ? 'applied' : 'off'}>
         {#if meta.embed.applied}
-          Ranked with a semantic lean of {Number(meta.embed.weight).toFixed(2)} over {meta.embed.works}
-          works — text vectors, not just tags.
+          Ranked with a semantic lean of {Number(meta.embed.weight).toFixed(2)} —
+          {meta.embed.of > 0 && meta.embed.hits === meta.embed.of
+            ? `text vectors on all ${meta.embed.of} candidates`
+            : `text vectors on ${meta.embed.hits ?? 0} of ${meta.embed.of ?? 0} candidates; the rest rank on tags alone`}.
         {:else}
           No semantic lean on this ranking: {meta.embed.reason || 'no embeddings'}.
         {/if}
