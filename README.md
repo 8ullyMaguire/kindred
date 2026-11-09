@@ -69,8 +69,36 @@ to 1.0, and a stored tune's scale IS the scale (a validator refuses 2.6).
 `collab` (shared bookmarkers), `popularity`, `quality` (kudos per 1k words),
 `recency` (parsed AO3 display dates, never string-compared), `length_fit`.
 A signal that cannot run returns `None` and is named in `meta.degraded`; it is
-never scored as zero. `embedding` and `als` are named there because the port does
-not implement them.
+never scored as zero. `als` is named there because the port does not implement it.
+
+Text embeddings are **not** an eighth signal: they enter as a second convex blend
+after gravity (`score' = (1−w)·score + w·cos(theme, work)`, capped at 0.30, byte-identical
+ranking at `&embed=0`), because an eighth weight renormalises every profile and breaks the
+Σw = 1 property the browser and the server share. `meta.embed` says whether it applied,
+how many candidates carried a vector, and why not when it did not.
+
+## Sidecars and their builders
+
+The server links neither a network stack nor a model. Both live in separate binaries
+behind cargo features, and both write a file the server reads:
+
+| binary | feature | writes |
+|---|---|---|
+| `kindred-ingest` | `ingest` | `search.db` (the FTS snapshot of the mirror) |
+| `kindred-embed` | `embed-model` | `embeddings.bin` (one 384-d vector per work and per tag) |
+
+```sh
+cargo build --release --features embed-model          # adds kindred-embed
+target/release/kindred-embed --out ~/.cache/kindred-rs/embeddings.bin
+target/release/kindred-embed --from 15 --to 24000000 --with-tags --out shard-0.bin
+target/release/kindred-embed --merge shard-*.bin --out ~/.cache/kindred-rs/embeddings.bin
+```
+
+The embedder reads `all-MiniLM-L6-v2` from `~/.cache/kindred-rs/model/minilm/`
+(`config.json`, `tokenizer.json`, `model.safetensors`). Measured on a loaded 6-core host:
+3–9 works/s per process at 192 tokens, ~24 tags/s, 116,433 works ≈ 4 h across 4 shards.
+`cargo build --release` (no features) produces a server binary with no candle and no rustls:
+`strings target/release/kindred-rs | grep -ci candle` → 0.
 
 ## Gates
 
