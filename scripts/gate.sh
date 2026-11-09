@@ -637,7 +637,7 @@ else
 fi
 before=$(grep -c . "$votes_file" 2>/dev/null || echo 0)
 vcode=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 -X POST \
-  -d "a=$va&b=$vb&verdict=a" "$BASE/arena/vote")
+  -d "a=$va&b=$vb&verdict=a&src=gate" "$BASE/arena/vote")
 after=$(grep -c . "$votes_file" 2>/dev/null || echo 0)
 if [ "$vcode" = "303" ] && [ "$after" -eq $((before + 1)) ] \
    && tail -1 "$votes_file" | grep -q "\"a\":$va"; then
@@ -651,8 +651,8 @@ if [ "$after" -eq $((before + 1)) ]; then
   grep -v -F "$line" "$votes_file" > /tmp/gate_votes_clean.jsonl 2>/dev/null || true
   cp /tmp/gate_votes_clean.jsonl "$votes_file"
 fi
-badv=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X POST -d "a=$va&b=$vb&verdict=z" "$BASE/arena/vote")
-samev=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X POST -d "a=$va&b=$va&verdict=a" "$BASE/arena/vote")
+badv=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X POST -d "a=$va&b=$vb&verdict=z&src=gate" "$BASE/arena/vote")
+samev=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X POST -d "a=$va&b=$va&verdict=a&src=gate" "$BASE/arena/vote")
 if [ "$badv" = "400" ] && [ "$samev" = "400" ]; then
   ok "VOTE: an unknown verdict and a self-comparison are both named 400s"
 else

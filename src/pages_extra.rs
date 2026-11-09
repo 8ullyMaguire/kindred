@@ -2686,9 +2686,16 @@ fn votes_path(state: &AppState) -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("arena-votes.jsonl"))
 }
 
+/// Real votes only. A gate probe that is killed mid-run can leave its row behind, and a test
+/// vote must never count towards the arena's floor of 30 — so probes carry `"src":"gate"` and
+/// this count ignores them.
 fn count_votes(path: &std::path::Path) -> usize {
     std::fs::read_to_string(path)
-        .map(|t| t.lines().filter(|l| !l.trim().is_empty()).count())
+        .map(|t| {
+            t.lines()
+                .filter(|l| !l.trim().is_empty() && !l.contains("\"src\":\"gate\""))
+                .count()
+        })
         .unwrap_or(0)
 }
 
@@ -2807,6 +2814,7 @@ pub async fn arena_vote_submit(
     let mut a: Option<i64> = None;
     let mut b: Option<i64> = None;
     let mut verdict = String::new();
+    let mut src = String::from("web");
     for pair in body.split('&') {
         let mut it = pair.splitn(2, '=');
         let (k, v) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
@@ -2815,6 +2823,7 @@ pub async fn arena_vote_submit(
             "a" => a = v.parse().ok(),
             "b" => b = v.parse().ok(),
             "verdict" => verdict = v,
+            "src" if v == "gate" || v == "web" => src = v,
             _ => {}
         }
     }
@@ -2840,7 +2849,9 @@ pub async fn arena_vote_submit(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let line = format!("{{\"at\":{stamp},\"a\":{a},\"b\":{b},\"verdict\":\"{verdict}\"}}\n");
+    let line = format!(
+        "{{\"at\":{stamp},\"a\":{a},\"b\":{b},\"verdict\":\"{verdict}\",\"src\":\"{src}\"}}\n"
+    );
     let path = votes_path(&state);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -2880,11 +2891,16 @@ pub async fn arena_page(State(state): State<SharedState>) -> Response {
     // number that looks like "comparisons" and is not, so the page does not use it as one.
     // What it can honestly say is how many works carry a rating and how many votes this site
     // has collected, and that the verdict waits on judged pairs counted offline.
+    // "1 votes" is the kind of detail that tells a reader the page was never looked at.
+    let vote_word = if votes == 1 { "vote" } else { "votes" };
+    let work_word = if rated == 1 { "work" } else { "works" };
     let state_line = if votes >= floor {
-        format!("{votes} votes cast here. {rated} works carry a rating, recomputed offline from stored comparisons.")
+        format!(
+            "{votes} {vote_word} cast here. {rated} {work_word} carry a rating, recomputed offline from stored comparisons."
+        )
     } else {
         format!(
-            "{votes} votes cast here, {rated} works carry a rating. The arena refuses a verdict until it holds {floor} judged comparisons, which are counted offline by the replay — not estimated on this page."
+            "{votes} {vote_word} cast here, {rated} {work_word} carry a rating. The arena refuses a verdict until it holds {floor} judged comparisons, which are counted offline by the replay — not estimated on this page."
         )
     };
     let ssr = format!(
