@@ -359,6 +359,7 @@ fn merge(a: &Args) -> Result<()> {
         tags.extend(e.all_tags());
     }
     works.sort_by_key(|(id, _)| *id);
+    works.dedup_by_key(|(id, _)| *id);
     tags.sort_by_key(|(id, _)| *id);
     tags.dedup_by_key(|(id, _)| *id);
     kindred_rs::embed::write(&a.out, dims, &stamp, &works, &tags)?;
