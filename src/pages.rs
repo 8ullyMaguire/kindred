@@ -920,10 +920,20 @@ pub(crate) fn embed_sentence(meta: &Value) -> String {
             .get("reason")
             .and_then(|v| v.as_str())
             .unwrap_or("no embeddings sidecar");
-        format!(
-            "<p class=\"note embed\" data-embed=\"off\">No semantic lean on this ranking: {}</p>",
-            esc(reason)
-        )
+        // "weight is 0" is a choice, not a fault: the axis is off by default because it did not
+        // beat tags alone on the held-out sample. Say that, and offer the knob, rather than
+        // reporting a configuration value to a reader.
+        if reason.contains("weight is 0") {
+            format!(
+                "<p class=\"note embed\" data-embed=\"off\">Ranked on tags alone — the semantic \
+                 axis is off. <a href=\"?embed=0.12\">Lean on text vectors</a>.</p>"
+            )
+        } else {
+            format!(
+                "<p class=\"note embed\" data-embed=\"off\">No semantic lean on this ranking: {}</p>",
+                esc(reason)
+            )
+        }
     }
 }
 

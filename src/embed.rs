@@ -31,7 +31,14 @@ pub const MAGIC: &[u8; 8] = b"KEMBED01";
 pub const VERSION: u32 = 1;
 /// SPEC §6a's shape applied to a second prior: capped, so it stays a lean.
 pub const MAX_EMBED: f64 = 0.30;
-pub const DEFAULT_EMBED: f64 = 0.10;
+/// How hard the ranking leans on the cosine by default: not at all.
+///
+/// The axis is built, reported and available (`&embed=0.12`), but it does not lean unless a
+/// reader asks. Measured on 200 paired readers at k=10: recall@10 0.2840 on tags alone vs 0.2795
+/// with a 0.12 lean — a delta of −0.0045, 95% CI [−0.0130, +0.0050]. The rule fixed before the
+/// data was "keep the lean while the interval's lower bound stays ≥ −0.010"; it came in at
+/// −0.0130, so the default is 0 and the knob stays. A tie does not earn a default.
+pub const DEFAULT_EMBED: f64 = 0.0;
 
 /// How much of a summary the model sees. 384 characters is roughly 90 tokens; the tokenizer is
 /// truncated at 192, and the title and tags take the rest of that budget.

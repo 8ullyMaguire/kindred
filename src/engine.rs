@@ -229,9 +229,11 @@ impl Engine {
 
         // Weighting is the cheap part, and it is where an algorithm lives.
         // The seed's direction in embedding space: the mean of its tags' vectors. Computed once
-        // per request (~12 tags × 384 floats), never per candidate.
+        // per request (~12 tags × 384 floats), never per candidate. Computed even at weight 0:
+        // the report has to be able to say "the lean is off" instead of blaming the seed's tags
+        // for having no vectors, which is what it said when this was skipped.
         let theme: Option<Vec<f32>> = match (req.embed, self.embed.as_deref()) {
-            (Some(w), Some(e)) if w > 0.0 => e.theme(&seed_ids),
+            (Some(_), Some(e)) => e.theme(&seed_ids),
             _ => None,
         };
         // How many candidates actually carried a vector. `applied` is decided by this, not by

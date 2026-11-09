@@ -59,6 +59,10 @@
         : `text vectors on ${e.hits ?? 0} of ${e.of ?? 0} candidates; the rest rank on tags alone`;
       return `Ranked with a semantic lean of ${Number(e.weight).toFixed(2)} — ${cover}.`;
     }
+    // "weight is 0" is the shipped default, not a fault.
+    if ((e.reason || '').includes('weight is 0')) {
+      return 'Ranked on tags alone — the semantic axis is off.';
+    }
     return `No semantic lean on this ranking: ${e.reason || 'no embeddings'}.`;
   });
 

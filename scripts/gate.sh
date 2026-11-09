@@ -724,10 +724,14 @@ def ids(p):
     return [i["id"] for i in json.load(open(p))["items"]]
 try:
     a, b, c = ids('/tmp/gate_emb_a.json'), ids('/tmp/gate_emb_b.json'), ids('/tmp/gate_emb_c.json')
-    m = json.load(open('/tmp/gate_emb_b.json'))["meta"].get("embed") or {}
+    bm = json.load(open('/tmp/gate_emb_b.json'))["meta"].get("embed") or {}
+    dm = json.load(open('/tmp/gate_emb_c.json'))["meta"].get("embed") or {}
+    m = bm
 except Exception:
     a = b = c = []
-    m = {}
+    m = bm = dm = {}
+print("DEFAULT_LEANS=%s" % ("1" if dm.get("applied") else "0"))
+print("DEFAULT_ZERO=%s" % ("1" if "weight is 0" in (dm.get("reason") or "") else "0"))
 print("APPLIED=%s" % ("1" if m.get("applied") else "0"))
 print("HITS=%s" % m.get("hits", 0))
 print("OF=%s" % m.get("of", 0))
@@ -756,6 +760,16 @@ PY
       ok "EMBED: &embed=0 returns the neutral order exactly"
     else
       bad "EMBED: &embed=0 differs from the no-parameter order"
+    fi
+    # The shipped default is 0 because the lean did not beat tags alone on 200 paired readers
+    # (recall@10 -0.0045, CI [-0.0130, +0.0050]). An arm that only ever passes with &embed= on
+    # the command line would not notice the default being flipped back.
+    DEFL=$(sed -n 's/^DEFAULT_LEANS=//p' /tmp/gate_embed.txt)
+    DEFZ=$(sed -n 's/^DEFAULT_ZERO=//p' /tmp/gate_embed.txt)
+    if [ "${DEFL:-1}" = "0" ] && [ "${DEFZ:-0}" = "1" ]; then
+      ok "EMBED: the shipped default does not lean (weight 0, measured)"
+    else
+      bad "EMBED: the shipped default leans or does not say why (leans=${DEFL:-?} zero=${DEFZ:-?})"
     fi
   else
     if [ "${REASON_E:-0}" = "1" ]; then

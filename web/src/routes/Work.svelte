@@ -127,7 +127,9 @@
             ? `text vectors on all ${meta.embed.of} candidates`
             : `text vectors on ${meta.embed.hits ?? 0} of ${meta.embed.of ?? 0} candidates; the rest rank on tags alone`}.
         {:else}
-          No semantic lean on this ranking: {meta.embed.reason || 'no embeddings'}.
+          {(meta.embed.reason || '').includes('weight is 0')
+            ? 'Ranked on tags alone — the semantic axis is off.'
+            : `No semantic lean on this ranking: ${meta.embed.reason || 'no embeddings'}.`}
         {/if}
       </p>
     {/if}
