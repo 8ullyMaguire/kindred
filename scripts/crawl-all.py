@@ -126,13 +126,14 @@ def main():
 
     with open(OUT, "w") as fh:
         json.dump(rows, fh, indent=1)
+    # robots.txt is legitimately 150 bytes; a small body is only suspicious on a page.
     bad = [
         r
         for r in rows
         if r["status"] == 0
         or r["status"] >= 500
         or r["empty_marker"]
-        or (r["bytes"] < 400 and r["path"] != "/robots.txt")
+        or (r["bytes"] < 400 and r["path"] not in ("/robots.txt",))
     ]
     refused = [r for r in rows if r["refusal"]]
     print(f"\nCRAWL: {len(rows)} paths, {len(bad)} with nothing to show, {len(refused)} refused")

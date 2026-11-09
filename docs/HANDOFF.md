@@ -666,3 +666,27 @@ $ fsck of the sitemap: urls=8 bad=0 fail=0
 Still open from this session: the cold work-page render. `30788489` answers in
 milliseconds once its pool is cached and has been measured at over 240 s cold on a loaded
 disk; the precomputed tag graph (P2) is the fix, and this host is why it matters.
+
+## 2026-11-09 — whole-site sweep
+
+Every route was crawled (`scripts/crawl-all.py`, dynamic ids from the snapshot and the state DB)
+and the pages checked in a browser, not only with curl. Two classes of defect do not show up in a
+status code:
+
+  * 200 with nothing under the heading. `/themes/255` printed "60 tags" over zero member rows;
+    family 24 prints 3560 and has 2. The heading is now what the page can show.
+  * 200 that becomes "This page does not exist" after the SPA mounts. `/stats`, `/today`, `/room`,
+    `/mix`, `/opposing` and `/disagree` were missing from the SPA's hand-kept prefix list, so the
+    server's page was replaced a second later. The router now trusts the server's payload.
+
+Routes fixed in this sweep, with the measurement that made each one necessary:
+
+  /themes/{id}      claims its stored size over rows it may not have -> states what it has
+  /tags/{id}        60 s (95 s+ under load), 1,046,361 B -> snapshot + 8 tags per card, 302,917 B
+  /stats            162.9 s first request -> 6.6 ms warm, boot-warmed, never blocks a reader
+  /themes/{id}      unknown id answered 200 -> 404
+  /arena            410 -> the arena page, linking /arena/vote
+
+Timings on this host are contaminated: while the sweep ran, `darkhold` and `suki` builds held the
+box at load 7-35 on four cores. Correctness verdicts above hold; the seconds move by an order of
+magnitude between runs.
