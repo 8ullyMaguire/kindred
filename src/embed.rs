@@ -33,9 +33,9 @@ pub const VERSION: u32 = 1;
 pub const MAX_EMBED: f64 = 0.30;
 pub const DEFAULT_EMBED: f64 = 0.10;
 
-/// How much of a summary the model sees. 512 characters is roughly 120 tokens; the model's limit
-/// is 256 tokens and the title and tags take the rest of the budget.
-pub const SUMMARY_CHARS: usize = 512;
+/// How much of a summary the model sees. 384 characters is roughly 90 tokens; the tokenizer is
+/// truncated at 192, and the title and tags take the rest of that budget.
+pub const SUMMARY_CHARS: usize = 384;
 /// Tags are a strong signal on AO3 and a cheap one to include; twelve covers the discriminating
 /// head of a typical tag list without drowning the prose.
 pub const TAG_NAMES: usize = 12;

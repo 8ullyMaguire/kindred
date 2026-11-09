@@ -119,3 +119,87 @@ fn a_missing_seed_is_a_typed_error() {
         .unwrap_err();
     assert_eq!(err.code(), "WORK_NOT_FOUND");
 }
+
+#[test]
+fn a_semantic_lean_lifts_the_work_whose_text_matches() {
+    let (engine, _cfg) = setup("embed-lift");
+    // Every tag points at e0, so the seed's theme is e0 exactly. Work 6 also points at e0 —
+    // it shares the seed's freeforms but is a weak match on every other signal — while works 2-5
+    // point somewhere orthogonal. The lean should move 6 up; nothing else about the corpus
+    // changes between the two arms.
+    let dims = 8;
+    let mut e0 = vec![0f32; dims];
+    e0[0] = 1.0;
+    let mut e1 = vec![0f32; dims];
+    e1[1] = 1.0;
+    let tags: Vec<(u32, Vec<f32>)> = (1u32..=9).map(|t| (t, e0.clone())).collect();
+    let works: Vec<(i64, Vec<f32>)> = vec![
+        (1, e0.clone()),
+        (2, e1.clone()),
+        (3, e1.clone()),
+        (4, e1.clone()),
+        (5, e1.clone()),
+        (6, e0.clone()),
+    ];
+    let path = std::path::PathBuf::from("target/fixtures/embed-lift.bin");
+    kindred_rs::embed::write(&path, dims, "fixture", &works, &tags).unwrap();
+    let emb = kindred_rs::embed::Embedding::open(&path).unwrap().unwrap();
+    let engine = engine.with_embeddings(Some(std::sync::Arc::new(emb)));
+
+    let rank_of = |items: &[kindred_rs::model::ScoredItem], id: i64| -> Option<usize> {
+        items.iter().position(|i| i.card.id == id)
+    };
+    let plain = engine
+        .recommend(1, &RecReq::new(6, 100, "full".into()).with_embed(Some(0.0)))
+        .unwrap();
+    let leaned = engine
+        .recommend(1, &RecReq::new(6, 100, "full".into()).with_embed(Some(0.3)))
+        .unwrap();
+
+    let e = leaned.meta.embed.as_ref().expect("meta.embed");
+    assert_eq!(e["applied"], serde_json::json!(true));
+    assert!(e["hits"].as_u64().unwrap_or(0) >= 5, "too few vectors hit: {e}");
+
+    let (before, after) = (rank_of(&plain.items, 6), rank_of(&leaned.items, 6));
+    assert!(
+        before.is_some() && after.is_some(),
+        "work 6 missing from an arm: before={before:?} after={after:?}"
+    );
+    assert!(
+        after.unwrap() < before.unwrap(),
+        "the semantic match did not move up: before={before:?} after={after:?}"
+    );
+    // The neutral arm is untouched by the sidecar existing.
+    let again = engine
+        .recommend(1, &RecReq::new(6, 100, "full".into()).with_embed(Some(0.0)))
+        .unwrap();
+    let ids = |r: &kindred_rs::model::RecResponse| -> Vec<i64> {
+        r.items.iter().map(|i| i.card.id).collect()
+    };
+    assert_eq!(ids(&plain), ids(&again));
+}
+
+#[test]
+fn an_embed_lean_without_a_sidecar_says_why_and_changes_nothing() {
+    let (engine, _) = setup("embed-absent");
+    let plain = engine.recommend(1, &RecReq::new(10, 100, "full".into())).unwrap();
+    let leaned = engine
+        .recommend(
+            1,
+            &RecReq::new(10, 100, "full".into()).with_embed(Some(0.25)),
+        )
+        .unwrap();
+    // The lean was asked for, could not be applied, and said so rather than scoring zero.
+    let e = leaned.meta.embed.as_ref().expect("meta.embed is reported");
+    assert_eq!(e["applied"], serde_json::json!(false));
+    assert_eq!(e["weight"], serde_json::json!(0.0));
+    assert!(
+        e["reason"].as_str().unwrap_or("").contains("no embeddings sidecar"),
+        "reason did not name the missing sidecar: {e}"
+    );
+    // And the ranking is byte-identical to the neutral one, because nothing leaned.
+    let ids = |r: &kindred_rs::model::RecResponse| -> Vec<i64> {
+        r.items.iter().map(|i| i.card.id).collect()
+    };
+    assert_eq!(ids(&plain), ids(&leaned));
+}

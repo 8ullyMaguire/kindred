@@ -139,16 +139,11 @@ pub(crate) fn resolve_floors_raw(
 
 pub(crate) fn engine(state: &AppState) -> AppResult<Engine> {
     let index = state.index().ok_or(AppError::Warming)?;
-    let embed = if state.embed_off.load(std::sync::atomic::Ordering::SeqCst) {
-        None
-    } else {
-        state.embed.clone()
-    };
     Ok(Engine::new(state.corpus.clone(), index)
         .with_cache(state.pool_cache.clone())
         .with_profile(state.owner_profile.clone())
         .with_graph(state.tag_graph.clone())
-        .with_embeddings(embed))
+        .with_embeddings(state.embed.clone()))
 }
 
 // ------------------------------------------------------------------ pages

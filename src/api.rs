@@ -103,19 +103,11 @@ fn engine(state: &AppState) -> AppResult<Engine> {
     let index = state.index().ok_or(AppError::Warming)?;
     // One constructor for pages and API alike: a pool built by a page must be
     // reusable by an API call on the same seed, and vice versa.
-    let embed = if state
-        .embed_off
-        .load(std::sync::atomic::Ordering::SeqCst)
-    {
-        None
-    } else {
-        state.embed.clone()
-    };
     Ok(Engine::new(state.corpus.clone(), index)
         .with_cache(state.pool_cache.clone())
         .with_profile(state.owner_profile.clone())
         .with_graph(state.tag_graph.clone())
-        .with_embeddings(embed))
+        .with_embeddings(state.embed.clone()))
 }
 
 // ---------------------------------------------------------------- health
@@ -177,7 +169,6 @@ async fn health(State(state): State<SharedState>) -> Response {
         "embed": match state.embed.as_ref() {
             Some(e) => json!({
                 "loaded": true,
-                "off": state.embed_off.load(Ordering::SeqCst),
                 "dims": e.dims,
                 "works": e.works(),
                 "tags": e.tags(),

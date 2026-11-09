@@ -234,6 +234,10 @@ impl Engine {
             (Some(w), Some(e)) if w > 0.0 => e.theme(&seed_ids),
             _ => None,
         };
+        // How many candidates actually carried a vector. `applied` is decided by this, not by
+        // "a theme existed": a lean that touched nothing has not been applied, and saying so is
+        // the difference between a measurement and a decoration.
+        let mut embed_hits: usize = 0usize;
         let mut ranked: Vec<(
             usize,
             f64,
@@ -292,6 +296,7 @@ impl Engine {
                 if w > 0.0 {
                     if let Some(v) = self.embed.as_deref().and_then(|e| e.work(row.id)) {
                         let sim = crate::embed::Embedding::dot(th, v).clamp(0.0, 1.0);
+                        embed_hits += 1;
                         components.insert("embed".to_string(), sim);
                         evidence.push(Evidence {
                             signal: "embed",
@@ -496,6 +501,15 @@ impl Engine {
                     "works": e.works(),
                     "reason": "embed weight is 0 on this request",
                 })),
+                (Some(e), true) if embed_hits == 0 => Some(serde_json::json!({
+                    "applied": false,
+                    "weight": 0.0,
+                    "requested": w,
+                    "dims": e.dims,
+                    "works": e.works(),
+                    "candidates": pool.rows.len(),
+                    "reason": "none of the candidates has a vector",
+                })),
                 (Some(e), true) => Some(serde_json::json!({
                     "applied": true,
                     "weight": w,
@@ -503,6 +517,8 @@ impl Engine {
                     "works": e.works(),
                     "tags": e.tags(),
                     "stamp": e.stamp,
+                    "hits": embed_hits,
+                    "of": pool.rows.len(),
                 })),
             },
         };

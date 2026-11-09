@@ -19,7 +19,7 @@ use tokenizers::{PaddingParams, PaddingStrategy, Tokenizer, TruncationParams};
 
 use kindred_rs::embed::{tag_text, work_text};
 
-const MAX_TOKENS: usize = 256;
+const MAX_TOKENS: usize = 192;
 
 struct Args {
     snapshot: PathBuf,
@@ -29,6 +29,8 @@ struct Args {
     min_df: u32,
     limit: Option<usize>,
     range: Option<(i64, i64)>,
+    no_tags: bool,
+    with_tags: bool,
     merge: Vec<PathBuf>,
 }
 
@@ -53,6 +55,8 @@ fn parse() -> Result<Args> {
         min_df: 25,
         limit: None,
         range: None,
+        no_tags: false,
+        with_tags: false,
         merge: Vec::new(),
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -61,7 +65,7 @@ fn parse() -> Result<Args> {
             "kindred-embed [--snapshot PATH] [--model DIR] [--out PATH] [--batch N] \
              [--min-df N] [--limit N] [--from ID] [--to ID] [--merge FILE ...]"
         );
-        return Ok(a);
+        std::process::exit(0);
     }
     let mut i = 0;
     while i < args.len() {
@@ -107,6 +111,14 @@ fn parse() -> Result<Args> {
                     a.merge.push(PathBuf::from(&args[i]));
                     i += 1;
                 }
+            }
+            "--no-tags" => {
+                a.no_tags = true;
+                i += 1;
+            }
+            "--with-tags" => {
+                a.with_tags = true;
+                i += 1;
             }
             other => bail!("unknown flag {other:?}; try --help"),
         }
@@ -174,6 +186,7 @@ fn run(a: &Args) -> Result<()> {
         }
     }
     println!("works: {}", works_meta.len());
+    let t_works = std::time::Instant::now();
 
     let mut work_vecs: Vec<(i64, Vec<f32>)> = Vec::with_capacity(works_meta.len());
     {
@@ -208,10 +221,18 @@ fn run(a: &Args) -> Result<()> {
         }
     }
 
+    eprintln!(
+        "  works: {} in {:.0} s ({:.1}/s)",
+        work_vecs.len(),
+        t_works.elapsed().as_secs_f64(),
+        work_vecs.len() as f64 / t_works.elapsed().as_secs_f64().max(0.001)
+    );
+
     // Tag vectors only in the full pass: a shard that also wrote tags would make the merge
     // pick duplicates, and tags are cheap enough (14k texts) to embed once in the merge owner.
     let mut tag_vecs: Vec<(u32, Vec<f32>)> = Vec::new();
-    if a.range.is_none() {
+    if !a.no_tags && (a.range.is_none() || a.with_tags) {
+        let t_tags = std::time::Instant::now();
         for chunk in vocab.chunks(a.batch) {
             let texts: Vec<String> = chunk.iter().map(|(_, name)| tag_text(name)).collect();
             let vecs = embed_batch(&model, &tok, &texts, &device)?;
@@ -219,6 +240,11 @@ fn run(a: &Args) -> Result<()> {
                 tag_vecs.push((*id, v));
             }
         }
+        eprintln!(
+            "  tags: {} in {:.0} s",
+            tag_vecs.len(),
+            t_tags.elapsed().as_secs_f64()
+        );
     }
 
     kindred_rs::embed::write(&a.out, 384, &stamp, &work_vecs, &tag_vecs)?;

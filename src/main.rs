@@ -785,7 +785,6 @@ fn main() -> anyhow::Result<()> {
         owner_profile,
         tag_graph,
         embed,
-        embed_off: std::sync::atomic::AtomicBool::new(false),
         index: RwLock::new(None),
         ready: AtomicBool::new(false),
         started: Instant::now(),
@@ -842,26 +841,21 @@ fn main() -> anyhow::Result<()> {
                         "index loaded"
                     );
                     let idx = Arc::new(idx);
-                    // A sidecar built from a different mirror scores confidently against the
-                    // wrong works: the ids still resolve, so nothing else would catch it.
+                    // Coverage, not a refusal: a vector is keyed by a work id that AO3 never
+                    // reuses, so an older sidecar is a slightly stale description of the same
+                    // work, and a partial one simply leaves works without the component. Both
+                    // are worth naming once at boot, and neither is worth going dark over.
                     if let Some(e) = loader_state.embed.as_ref() {
-                        let built_count: u64 = e
-                            .stamp
-                            .rsplit('@')
-                            .next()
-                            .and_then(|n| n.trim().parse().ok())
-                            .unwrap_or(0);
-                        if built_count != idx.total_works {
+                        let covered = e.works() as u64;
+                        if covered < idx.total_works {
                             tracing::warn!(
-                                built = %e.stamp,
-                                live = %idx.mirror_version,
+                                stamp = %e.stamp,
+                                sidecar_works = covered,
                                 live_works = idx.total_works,
-                                "embeddings were built from a different mirror; the semantic \
-                                 axis is off until `kindred-embed` runs again"
+                                missing = idx.total_works - covered,
+                                "embeddings cover only part of the mirror; the works without a \
+                                 vector are ranked on the other signals alone"
                             );
-                            loader_state
-                                .embed_off
-                                .store(true, std::sync::atomic::Ordering::SeqCst);
                         }
                     }
                     if let Ok(mut slot) = loader_state.index.write() {
