@@ -29,6 +29,34 @@
   let error = $state(null);
   let copied = $state('');
 
+  // The server renders these two notes into the SSR HTML; without them here the SPA replaces the
+  // page on hydration and the reader loses the only explanation of why the order is what it is.
+  const gravityNote = $derived.by(() => {
+    const g = meta?.gravity;
+    if (!g) return null;
+    if (g.applied) {
+      return `Ranked with a lean of ${Number(g.weight).toFixed(2)} toward the site owner's taste — a profile of ${g.tags} tags from ${g.evidence_works} works they read.`;
+    }
+    return `No owner lean on this ranking: ${g.reason || 'no owner profile'}.`;
+  });
+  const floorsNote = $derived.by(() => {
+    const f = meta?.floors;
+    if (!f) return null;
+    const names = (f.requested || []).map((r) => `${r.name} (−${Math.round(r.weight * 100)}%)`).join(', ');
+    if (f.applied) {
+      return `${f.hits} of ${f.of} candidates carry a tag these soft floors rank down: ${names}. They are still here, lower down.`;
+    }
+    return `Soft floors (${names}) matched nothing: ${f.reason || 'no floor matched'}.`;
+  });
+
+  // Toggle links keep every other parameter, so removing one lean does not reset the others.
+  function toggleParam(name, value) {
+    const u = new URL(window.location.href);
+    if (value === null) u.searchParams.delete(name);
+    else u.searchParams.set(name, value);
+    return u.pathname + u.search;
+  }
+
   // Rank before the last weight/algo change, so movement is about the *mix* and not
   // about the filters or a reload (R15).
   let previous = $state(null);
@@ -188,6 +216,22 @@
       <p class="byline">
         seeded from <a href={`/works/${seedCard?.id}`}>{seedCard?.title}</a> by {seedCard?.authors?.join(', ')}
       </p>
+      {#if gravityNote}
+        <p class="note gravity" data-gravity={meta.gravity?.applied ? 'applied' : 'off'}>
+          {gravityNote}
+          <a href={toggleParam('gravity', meta.gravity?.applied ? '0' : null)}>
+            {meta.gravity?.applied ? 'Show the neutral ranking' : 'Remove the override'}
+          </a>
+        </p>
+      {/if}
+      {#if floorsNote}
+        <p class="note floors" data-floors={meta.floors?.applied ? 'applied' : 'off'}>
+          {floorsNote}
+          {#if meta.floors?.applied}
+            <a href={toggleParam('floors', 'off')}>Rank without the floors</a>
+          {/if}
+        </p>
+      {/if}
       {#if meta}
         <p class="meta-line">
           {meta.pool.scored} scored · {ranked.length} after filters ·
