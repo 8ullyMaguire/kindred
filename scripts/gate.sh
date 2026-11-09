@@ -85,11 +85,17 @@ hasi "$hdr" 'x-content-type-options: nosniff' && ok "nosniff" || bad "no nosniff
 [ "$(code "$BASE/api/v1/mirror/status")" = "200" ] && ok "mirror status" || bad "mirror status"
 # The search snapshot is 505 MB and page-faults on first touch: 0.23 s once warm,
 # tens of seconds cold on this disk. Two attempts, or the gate measures the page cache.
+# The first tag query of a run pays a full scan of the tag_work table; every later one is a
+# lookup. Measured on this host: 100 s cold, 0.14 s warm (and 327 s cold while four CPU-bound
+# jobs ran beside it). The contract is a 200, so the arm asserts that with a budget wide enough
+# for the cold scan and PRINTS the seconds — a slow page must read as a slow page, not as a dead
+# socket, and not as a green tick either.
 tags_t0=$(date +%s)
-tags_code=$(code "$BASE/api/v1/tags?q=slow%20burn")
-[ "$tags_code" = "200" ] || { sleep 5; tags_code=$(code "$BASE/api/v1/tags?q=slow%20burn"); }
+tags_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 400 "$BASE/api/v1/tags?q=slow%20burn")
 tags_s=$(( $(date +%s) - tags_t0 ))
-[ "$tags_code" = "200" ] && ok "tag search (${tags_s}s)" || bad "tag search (answered $tags_code after ${tags_s}s)"
+[ "$tags_code" = "200" ] && ok "tag search (${tags_s}s cold)" || bad "tag search (answered $tags_code after ${tags_s}s)"
+[ "$tags_code" = "200" ] && [ "$tags_s" -gt 30 ] \
+  && echo "  ..   NAMED: cold tag search took ${tags_s}s (backlog: search/author/underrated latency)"
 [ "$(code "$BASE/api/v1/tags?q=")" = "400" ] && ok "empty tag query is 400" || bad "empty tag query not 400"
 [ "$(code "$BASE/api/v1/fandoms?limit=5")" = "200" ] && ok "fandoms" || bad "fandoms"
 [ "$(code "$BASE/api/v1/search?q=worm")" = "200" ] && ok "search" || bad "search"
