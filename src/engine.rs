@@ -37,6 +37,8 @@ pub struct RecReq {
     /// means "this surface must not lean" and says so, `None` means "not a surface that
     /// ranks". The engine never reads the environment for this — the policy lives at the edge.
     pub gravity: Option<f64>,
+    /// Tags this request ranks down, with a weight each (never hides). Empty means none.
+    pub floors: Vec<crate::floor::SoftFloor>,
 }
 
 impl RecReq {
@@ -48,11 +50,17 @@ impl RecReq {
             algo: None,
             overrides: Default::default(),
             gravity: None,
+            floors: Vec::new(),
         }
     }
 
     pub fn with_gravity(mut self, gravity: Option<f64>) -> Self {
         self.gravity = gravity;
+        self
+    }
+
+    pub fn with_floors(mut self, floors: Vec<crate::floor::SoftFloor>) -> Self {
+        self.floors = floors;
         self
     }
 
@@ -202,8 +210,13 @@ impl Engine {
         }
 
         // Weighting is the cheap part, and it is where an algorithm lives.
-        let mut ranked: Vec<(usize, f64, BTreeMap<String, f64>, Vec<Evidence>)> =
-            Vec::with_capacity(pool.rows.len());
+        let mut ranked: Vec<(
+            usize,
+            f64,
+            BTreeMap<String, f64>,
+            Vec<Evidence>,
+            Option<crate::floor::Applied>,
+        )> = Vec::with_capacity(pool.rows.len());
         for (i, row) in pool.rows.iter().enumerate() {
             let mut score = 0.0;
             let mut components: BTreeMap<String, f64> = BTreeMap::new();
@@ -247,7 +260,27 @@ impl Engine {
                     }
                 }
             }
-            ranked.push((i, score, components, evidence));
+            // Soft floors last: they multiply the blended score, so neither the weights nor the
+            // prior can undo them, and a work that matches nothing is untouched.
+            let mut floor_hit: Option<crate::floor::Applied> = None;
+            if !req.floors.is_empty() {
+                // The pool row carries tag ids; the floor is a tag name the reader typed, so
+                // resolve names here, once per candidate and only when a floor is set.
+                let names: Vec<String> = row
+                    .tags
+                    .iter()
+                    .filter_map(|id| {
+                        let id: u32 = (*id).try_into().ok()?;
+                        self.index.tag_name(id).map(|n| n.to_string())
+                    })
+                    .collect();
+                let (adjusted, applied) = crate::floor::apply_names(&req.floors, &names, score);
+                if !applied.is_empty() {
+                    floor_hit = Some(applied);
+                    score = adjusted;
+                }
+            }
+            ranked.push((i, score, components, evidence, floor_hit));
         }
 
         // Ranking is by score, then by kudos, then id — a total order, so two runs
@@ -272,7 +305,7 @@ impl Engine {
 
         let mmr_input: Vec<(usize, f64, Vec<TagId>)> = ranked
             .iter()
-            .map(|(i, score, _, _)| {
+            .map(|(i, score, _, _, _)| {
                 (
                     *i,
                     *score,
@@ -370,6 +403,19 @@ impl Engine {
             },
         };
 
+        // How many of the answers were ranked down, and by what. Reported for the same reason
+        // gravity is: a knob nobody can see is indistinguishable from a bug.
+        let floor_hits = ranked.iter().filter(|r| r.4.is_some()).count();
+        let floors_report: Option<serde_json::Value> = if req.floors.is_empty() {
+            None
+        } else {
+            Some(crate::floor::report(
+                &req.floors,
+                floor_hits,
+                ranked.len(),
+            ))
+        };
+
         let meta = RecMeta {
             tune: tune.name.clone(),
             weights: tune.weights.clone(),
@@ -386,6 +432,7 @@ impl Engine {
             pool_cached: cache_hit,
             seed,
             gravity: gravity_report,
+            floors: floors_report,
         };
 
         phase.log(seed, items.len());

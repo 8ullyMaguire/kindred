@@ -190,7 +190,8 @@ async fn disagree_page(
                 .with_algo(Some(algo.to_string()))
                 // /disagree compares two algorithms on one seed; both lean the same amount,
                 // so the comparison stays about the algorithms.
-                .with_gravity(Some(s.cfg.gravity));
+                .with_gravity(Some(s.cfg.gravity))
+                .with_floors(s.cfg.parsed_floors.clone());
             let rec = eng.recommend(id, &req)?;
             Ok(rec
                 .items
@@ -1221,7 +1222,8 @@ async fn mix_page(
 
         let eng = engine(s)?;
         let req = RecReq::new(pool, pool.saturating_mul(2), "balanced".to_string())
-            .with_gravity(Some(s.cfg.gravity));
+            .with_gravity(Some(s.cfg.gravity))
+                .with_floors(s.cfg.parsed_floors.clone());
         let lp = eng.recommend(like, &req)?;
         let up = eng.recommend(unlike, &req)?;
         let lrank: HashMap<i64, usize> = lp
@@ -1787,6 +1789,7 @@ async fn path_page(
                 current,
                 &RecReq::new(3, 200, s.cfg.tune.clone())
                     .with_gravity(Some(s.cfg.gravity))
+                .with_floors(s.cfg.parsed_floors.clone())
                     .with_algo(algo.clone())
                     .with_overrides(overrides.clone()),
             ) {
@@ -2131,6 +2134,7 @@ async fn feed_seed(
             id,
             &RecReq::new(n, s.cfg.pool_cap as usize, s.cfg.tune.clone())
                 .with_gravity(Some(s.cfg.gravity))
+                .with_floors(s.cfg.parsed_floors.clone())
                 .with_algo(algo.clone())
                 .with_overrides(overrides.clone()),
         )?;

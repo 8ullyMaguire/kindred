@@ -6,7 +6,7 @@ Kindred is a self-hosted, offline reader's companion for Archive of Our Own: a s
 
 - `/` — landing page, twelve hand-reasoned picks round-robin across four shelves (hidden gem, loved, longfic, fandom leaders), each with the number that put it there.
 - `/works/{id}` — a work's own page: its AO3 metadata, its tags, its summary, and a recommendation list around it (degrades to the work alone with a named notice when the pool times out).
-- `/recommend?seed=…` — recommendations for one work, with the algorithm, the gravity pull and any degraded signals named.
+- `/recommend?seed=…` — recommendations for one work, with the algorithm, the gravity pull, the soft floors that bit and any degraded signals named. `&floor=tag:weight` ranks a tag down (never hides it), `&floors=off` strips the instance's floors, `&gravity=0` shows the neutral ranking.
 - `/search` — the full boolean query language over titles, authors, summaries and tags (field prefixes, ranges, `|`/`OR`, `&`/`AND`, `-`/`NOT`, parentheses, trailing-`*` prefixes), with sorting, facets and pagination.
 - `/tags/{id}` — a tag's page: its works, its co-occurrence neighbours, its support.
 - `/fandoms` — every fandom in the mirror with its work count.
@@ -98,3 +98,4 @@ Kindred is a self-hosted, offline reader's companion for Archive of Our Own: a s
 - `KINDRED_PAGE_RATE_HOUR`, `KINDRED_PAGE_RATE_DAY` — the HTML page budget (1200/h, 20000/day).
 - `KINDRED_RELOAD_POLL_SECS`, `KINDRED_RELOAD_STABLE_SECS`, `KINDRED_RELOAD_MIN_GAP_SECS` — how the running server notices the mirror moved.
 - `KINDRED_SEARCH_DB`, `KINDRED_LISTS`, `KINDRED_FANDOM_EDGES`, `KINDRED_WEB_DIR` — where the sidecars and the SPA bundle live.
+- **Soft floors** — a tag the instance or the reader ranks away rather than bans: `KINDRED_FLOORS="gore=0.15,non-con=0.2"` (or `--floor`, or `&floor=` per request). Multiplicative, capped at 0.50 per floor and 0.60 together, reported in every answer's `meta.floors`, and removable with `&floors=off`. Data, not a rebuild.

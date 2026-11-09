@@ -656,7 +656,25 @@ async fn recommend(
         .filter(|a| !a.is_empty());
     let overrides = crate::tune::parse_overrides(q.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     let gravity_raw = q.get("gravity").cloned();
-    recommend_inner(state, headers, seed_raw, n, pool, tune, algo, overrides, gravity_raw).await
+    let floor_raw = q.get("floor").cloned();
+    let floors_off = q
+        .get("floors")
+        .map(|v| v.trim().eq_ignore_ascii_case("off"))
+        .unwrap_or(false);
+    recommend_inner(
+        state,
+        headers,
+        seed_raw,
+        n,
+        pool,
+        tune,
+        algo,
+        overrides,
+        gravity_raw,
+        floor_raw,
+        floors_off,
+    )
+    .await
 }
 
 async fn recommend_post(
@@ -696,7 +714,28 @@ async fn recommend_post(
     let gravity_raw = body
         .get("gravity")
         .and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| v.as_f64().map(|f| f.to_string())));
-    recommend_inner(state, headers, seed_raw, n, pool, tune, algo, overrides, gravity_raw).await
+    let floor_raw = body
+        .get("floor")
+        .and_then(|v| v.as_str().map(|s| s.to_string()));
+    let floors_off = body
+        .get("floors")
+        .and_then(|v| v.as_str())
+        .map(|v| v.trim().eq_ignore_ascii_case("off"))
+        .unwrap_or(false);
+    recommend_inner(
+        state,
+        headers,
+        seed_raw,
+        n,
+        pool,
+        tune,
+        algo,
+        overrides,
+        gravity_raw,
+        floor_raw,
+        floors_off,
+    )
+    .await
 }
 
 async fn recommend_inner(
@@ -709,6 +748,8 @@ async fn recommend_inner(
     algo: Option<String>,
     overrides: std::collections::BTreeMap<String, f64>,
     gravity_raw: Option<String>,
+    floor_raw: Option<String>,
+    floors_off: bool,
 ) -> AppResult<Response> {
     let key = client_key(&headers);
     let limit = state.limiter.check(&key);
@@ -760,6 +801,10 @@ async fn recommend_inner(
     // for the same reason it is a startup error in config.
     let gravity = crate::pages::resolve_gravity(&state, &gravity_raw)?;
     let _ = &gravity_raw;
+    // Same policy-at-the-edge rule as gravity: `&floor=name:weight` adds to the instance's
+    // defaults, `&floors=off` removes them, and a bad weight is a 400 with the cap in it.
+    let floors =
+        crate::pages::resolve_floors_raw(&state, floor_raw.as_deref(), floors_off)?;
     let resp = blocking(state.clone(), move |s| {
         let eng = engine(s)?;
         eng.recommend(
@@ -767,7 +812,8 @@ async fn recommend_inner(
             &RecReq::new(n, pool, tune_for_work)
                 .with_algo(algo_for_work)
                 .with_overrides(overrides_for_work)
-                .with_gravity(Some(gravity)),
+                .with_gravity(Some(gravity))
+                .with_floors(floors.clone()),
         )
     })
     .await?;

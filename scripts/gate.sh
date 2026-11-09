@@ -610,6 +610,75 @@ else
   ok "A7: a non-fandom tag gets no fandom verdict"
 fi
 
+# Soft floors: a tag ranked down, never hidden, and always reported. The arms derive the tag
+# name from the baseline answer instead of hard-coding one, because a hard-coded tag name is a
+# test that passes on the day the corpus happens to contain it.
+if command -v python3 >/dev/null 2>&1; then
+  SEED_F=30788489
+  curl -s --max-time 180 "$BASE/api/v1/recommend?seed=$SEED_F&n=10" -o /tmp/gate_floor_base.json
+  TAG_F=$(python3 - <<'PY'
+import json
+try:
+    d = json.load(open('/tmp/gate_floor_base.json'))
+    print((d['items'][0].get('tags') or [{}])[0].get('name', ''))
+except Exception:
+    print('')
+PY
+)
+  if [ -n "$TAG_F" ]; then
+    ENC_F=$(python3 -c "import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1]))" "$TAG_F")
+    curl -s --max-time 180 "$BASE/api/v1/recommend?seed=$SEED_F&n=10&floor=$ENC_F:0.45" -o /tmp/gate_floor_on.json
+    curl -s --max-time 180 "$BASE/api/v1/recommend?seed=$SEED_F&n=10&floors=off" -o /tmp/gate_floor_off.json
+    BADF=$(curl -s -o /tmp/gate_floor_bad.json -w '%{http_code}' --max-time 60 "$BASE/api/v1/recommend?seed=$SEED_F&n=5&floor=$ENC_F:0.9")
+    python3 - <<'PY' > /tmp/gate_floor_verdict.txt
+import json
+def items(p):
+    return [i["id"] for i in json.load(open(p))["items"]]
+base = items('/tmp/gate_floor_base.json')
+on = json.load(open('/tmp/gate_floor_on.json'))
+ids_on = [i["id"] for i in on["items"]]
+off = items('/tmp/gate_floor_off.json')
+fl = on["meta"].get("floors") or {}
+print("HITS=%s" % fl.get("hits", 0))
+print("APPLIED=%s" % ("1" if fl.get("applied") else "0"))
+print("CHANGED=%s" % ("1" if ids_on != base else "0"))
+print("SAME_LEN=%s" % ("1" if len(ids_on) == len(base) else "0"))
+print("OFF_EQUALS_BASE=%s" % ("1" if off == base else "0"))
+PY
+    . /tmp/gate_floor_verdict.txt 2>/dev/null || true
+    HITS_F=$(sed -n 's/^HITS=//p' /tmp/gate_floor_verdict.txt)
+    APPLIED_F=$(sed -n 's/^APPLIED=//p' /tmp/gate_floor_verdict.txt)
+    CHANGED_F=$(sed -n 's/^CHANGED=//p' /tmp/gate_floor_verdict.txt)
+    SAMELEN_F=$(sed -n 's/^SAME_LEN=//p' /tmp/gate_floor_verdict.txt)
+    OFFEQ_F=$(sed -n 's/^OFF_EQUALS_BASE=//p' /tmp/gate_floor_verdict.txt)
+    if [ "${APPLIED_F:-0}" = "1" ] && [ "${CHANGED_F:-0}" = "1" ] && [ "${SAMELEN_F:-0}" = "1" ]; then
+      ok "FLOOR: '$TAG_F' at 0.45 moved the order ($HITS_F of the pool carry it) and returned the same number of works"
+    else
+      bad "FLOOR: '$TAG_F' at 0.45 did not change the order (applied=${APPLIED_F:-?} changed=${CHANGED_F:-?} len=${SAMELEN_F:-?})"
+    fi
+    if [ "${OFFEQ_F:-0}" = "1" ]; then
+      ok "FLOOR: &floors=off returns the unfixtured order exactly"
+    else
+      bad "FLOOR: &floors=off differs from the baseline order"
+    fi
+    if [ "$BADF" = "400" ] && grep -q "0.5" /tmp/gate_floor_bad.json; then
+      ok "FLOOR: a weight above the cap is a 400 that names the cap"
+    else
+      bad "FLOOR: weight 0.9 answered $BADF without naming the cap"
+    fi
+    MISS=$(curl -s --max-time 120 "$BASE/api/v1/recommend?seed=$SEED_F&n=5&floor=NoSuchTagXyzzy:0.2")
+    if echo "$MISS" | grep -q '"applied":false' && echo "$MISS" | grep -q "spelling"; then
+      ok "FLOOR: a floor that matches nothing reports that, and says to check the spelling"
+    else
+      bad "FLOOR: an unmatched floor was not reported as unmatched"
+    fi
+  else
+    skip "FLOOR: the baseline answer carried no tags to build a floor from"
+  fi
+else
+  skip "FLOOR: python3 is needed to derive the tag name"
+fi
+
 # Theme pages must not claim a tag count they cannot show. /themes/255 rendered a heading, the
 # stored size "60 tags", and "Nothing to list here yet." — the member table was never filled for
 # that family. The page now prints the count it actually has, and names the gap.

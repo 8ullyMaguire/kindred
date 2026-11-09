@@ -7,6 +7,7 @@ pub mod catalog;
 pub mod config;
 pub mod corpus;
 pub mod engine;
+pub mod floor;
 pub mod error;
 pub mod eval;
 pub mod fandoms;

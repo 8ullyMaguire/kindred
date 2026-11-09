@@ -56,6 +56,11 @@ pub struct Config {
     /// believes the site leans 0.5, and a site that silently leans 0.3 while saying otherwise
     /// is the dishonesty the cap exists to prevent.
     pub gravity: f64,
+    /// Tags this instance ranks down by default, `name=weight,...`. Same mechanism as `&floor=`
+    /// on a request; data, so softening a tag never needs a rebuild.
+    pub soft_floors: String,
+    /// `soft_floors` parsed once at validate(); the request path only reads this.
+    pub parsed_floors: Vec<crate::floor::SoftFloor>,
 }
 
 impl Config {
@@ -116,6 +121,8 @@ impl Config {
                 .ok()
                 .and_then(|v| v.trim().parse::<f64>().ok())
                 .unwrap_or(0.12),
+            soft_floors: std::env::var("KINDRED_FLOORS").unwrap_or_default(),
+            parsed_floors: Vec::new(),
             catalog: env_path("KINDRED_CATALOG").or_else(|| {
                 let p = PathBuf::from("/home/alvaro/kindling-data/harvest-catalog.json");
                 if p.is_file() { Some(p) } else { None }
@@ -145,6 +152,7 @@ impl Config {
                 "--tag-graph" => cfg.tag_graph = PathBuf::from(take(&mut i)?),
                 "--profile" => cfg.profile = PathBuf::from(take(&mut i)?),
                 "--gravity" => cfg.gravity = take(&mut i)?.parse().unwrap_or(-1.0),
+                "--floor" => cfg.soft_floors = take(&mut i)?,
                 "--web-dir" => cfg.web_dir = PathBuf::from(take(&mut i)?),
                 "--mode" => cfg.mode = take(&mut i)?,
                 "--cache" => cfg.cache_file = PathBuf::from(take(&mut i)?),
@@ -183,6 +191,14 @@ impl Config {
         }
         if self.mode != "full" && self.mode != "lite" {
             errors.push(format!("mode must be full or lite, got {:?}", self.mode));
+        }
+        // Soft floors are parsed at startup for the same reason gravity is capped here: a
+        // malformed floor must fail the boot with a name, not shrink quietly to nothing.
+        if !self.soft_floors.trim().is_empty() {
+            match crate::floor::parse_list(&self.soft_floors) {
+                Ok(f) => self.parsed_floors = f,
+                Err(e) => errors.push(format!("soft floors: {e}")),
+            }
         }
         // SPEC §6a: the cap is enforced here, not in the UI, and it is an ERROR rather than a
         // clamp — an operator who sets 0.5 must not be told "fine" while the site leans 0.30.

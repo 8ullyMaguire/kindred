@@ -34,6 +34,8 @@ fn setup(name: &str) -> (Engine, Config) {
         fandom_edges: std::path::PathBuf::from("/nonexistent/fandom-edges.json"),
         profile: std::path::PathBuf::from("/nonexistent/owner-profile.json"),
         gravity: 0.12,
+        soft_floors: String::new(),
+        parsed_floors: Vec::new(),
         tag_graph: std::path::PathBuf::from("/nonexistent/tag-graph.bin"),
         search_db: std::path::PathBuf::from("/tmp/kindred-test-search.db"),
         state_db: None,

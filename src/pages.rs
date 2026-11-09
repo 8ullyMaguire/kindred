@@ -70,6 +70,52 @@ pub(crate) fn resolve_gravity(state: &AppState, raw: &Option<String>) -> AppResu
     Ok(g)
 }
 
+/// The soft floors for one request: the instance's defaults, plus anything `&floor=` adds,
+/// minus everything if `&floors=off`. Policy at the edge, the same way gravity is resolved —
+/// the engine never reads the environment for this.
+pub(crate) fn resolve_floors(
+    state: &AppState,
+    q: &std::collections::HashMap<String, String>,
+) -> AppResult<Vec<crate::floor::SoftFloor>> {
+    resolve_floors_raw(
+        state,
+        q.get("floor").map(String::as_str),
+        q.get("floors")
+            .map(|v| v.trim().eq_ignore_ascii_case("off"))
+            .unwrap_or(false),
+    )
+}
+
+pub(crate) fn resolve_floors_raw(
+    state: &AppState,
+    floor_raw: Option<&str>,
+    off: bool,
+) -> AppResult<Vec<crate::floor::SoftFloor>> {
+    if off {
+        return Ok(Vec::new());
+    }
+    let mut out = state.cfg.parsed_floors.clone();
+    let Some(raw) = floor_raw else {
+        return Ok(out);
+    };
+    let extra = crate::floor::parse_list(raw).map_err(AppError::BadRequest)?;
+    for f in extra {
+        // A request that names a floor the instance also sets replaces it, so the reader's knob
+        // is the one that applies rather than a silent sum of two weights.
+        out.retain(|p| !p.name.eq_ignore_ascii_case(&f.name));
+        out.push(f);
+    }
+    let total: f64 = out.iter().map(|f| f.weight).sum();
+    if total > crate::floor::MAX_FLOOR_TOTAL {
+        return Err(AppError::BadRequest(format!(
+            "floors add up to {total:.2}, above {}; together they would hide works rather than \
+             rank them down",
+            crate::floor::MAX_FLOOR_TOTAL
+        )));
+    }
+    Ok(out)
+}
+
 pub(crate) fn engine(state: &AppState) -> AppResult<Engine> {
     let index = state.index().ok_or(AppError::Warming)?;
     Ok(Engine::new(state.corpus.clone(), index)
@@ -318,6 +364,10 @@ async fn work_page(
     let overrides = crate::tune::parse_overrides(q.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     // SPEC §6a: a work page is a discovery surface, so it leans by the configured amount
     // unless the reader asks otherwise with &gravity=.
+    let floors = match resolve_floors(&state, &q) {
+        Ok(f) => f,
+        Err(e) => return error_page(&state, e),
+    };
     let gravity = match resolve_gravity(&state, &q.get("gravity").cloned()) {
         Ok(g) => g,
         Err(e) => return error_page(&state, e),
@@ -348,6 +398,7 @@ async fn work_page(
                 id,
                 &RecReq::new(10, s.cfg.pool_cap as usize, s.cfg.tune.clone())
                     .with_gravity(Some(gravity))
+                    .with_floors(floors.clone())
                     .with_algo(algo.clone())
                     .with_overrides(overrides.clone()),
             )
@@ -400,6 +451,7 @@ async fn work_page(
                 esc(&card.authors.join(", "))
             );
             ssr.push_str(&gravity_sentence(&boot["meta"]));
+            ssr.push_str(&floors_sentence(&boot["meta"]));
             ssr.push_str(&format!("<p class=\"datetime\">{}</p>", esc(&card.updated)));
             ssr.push_str("<h3>More like this</h3>");
             match boot["recommendations"].as_array() {
@@ -460,6 +512,10 @@ async fn recommend_page(
     }
     let n: usize = q.get("n").and_then(|v| v.parse().ok()).unwrap_or(20);
     let tune = q.get("tune").cloned().unwrap_or_else(|| state.cfg.tune.clone());
+    let floors = match resolve_floors(&state, &q) {
+        Ok(f) => f,
+        Err(e) => return error_page(&state, e),
+    };
     let gravity = match resolve_gravity(&state, &q.get("gravity").cloned()) {
         Ok(g) => g,
         Err(e) => return error_page(&state, e),
@@ -478,6 +534,7 @@ async fn recommend_page(
             id,
             &RecReq::new(n.min(s.cfg.max_results as usize), s.cfg.pool_cap as usize, tune)
                 .with_gravity(Some(gravity))
+                .with_floors(floors.clone())
                 .with_algo(algo)
                 .with_overrides(overrides),
         )?;
@@ -503,6 +560,7 @@ async fn recommend_page(
     match payload {
         Ok(boot) => {
             let mut ssr = gravity_sentence(&boot["meta"]);
+            ssr.push_str(&floors_sentence(&boot["meta"]));
             ssr.push_str(
                 &boot["items"]
                     .as_array()
@@ -795,6 +853,46 @@ pub(crate) fn gravity_sentence(meta: &Value) -> String {
             .unwrap_or("no owner profile");
         format!(
             "<p class=\"note gravity\" data-gravity=\"off\">No owner lean on this ranking: {}</p>",
+            esc(reason)
+        )
+    }
+}
+
+/// The floors as a sentence. Same rule as gravity: the answer says what moved it, and offers the
+/// link that removes the lean, or the knob is indistinguishable from a bug.
+pub(crate) fn floors_sentence(meta: &Value) -> String {
+    let Some(f) = meta.get("floors") else {
+        return String::new();
+    };
+    let applied = f.get("applied").and_then(|v| v.as_bool()).unwrap_or(false);
+    let hits = f.get("hits").and_then(|v| v.as_u64()).unwrap_or(0);
+    let of = f.get("of").and_then(|v| v.as_u64()).unwrap_or(0);
+    let names: Vec<String> = f
+        .get("requested")
+        .and_then(|v| v.as_array())
+        .map(|rows| {
+            rows.iter()
+                .map(|r| {
+                    let name = r.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let w = r.get("weight").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    format!("{} (−{:.0}%)", esc(name), w * 100.0)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if applied {
+        format!(
+            "<p class=\"note floors\" data-floors=\"applied\">{hits} of {of} candidates carry a tag              these soft floors rank down: {}. They are still here, lower down.              <a href=\"?floors=off\">Rank without the floors</a>.</p>",
+            names.join(", ")
+        )
+    } else {
+        let reason = f
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("no floor matched");
+        format!(
+            "<p class=\"note floors\" data-floors=\"off\">Soft floors ({}) matched nothing: {}.</p>",
+            names.join(", "),
             esc(reason)
         )
     }
