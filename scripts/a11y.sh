@@ -17,7 +17,7 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  ok   %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL %s\n' "$1"; }
 
-PAGES="/ /about /fandoms /search?q=coffee /surprise?max_words=5000 /today /room?fandom=Naruto /works/30788489 /leaderboard"
+PAGES="/ /about /fandoms /search?q=coffee /surprise?max_words=5000 /today /room?fandom=Naruto /works/30788489 /leaderboard /arena/vote"
 
 # --- one page at a time: structure checks that need the parsed HTML -------------
 for page in $PAGES; do
