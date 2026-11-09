@@ -690,3 +690,24 @@ Routes fixed in this sweep, with the measurement that made each one necessary:
 Timings on this host are contaminated: while the sweep ran, `darkhold` and `suki` builds held the
 box at load 7-35 on four cores. Correctness verdicts above hold; the seconds move by an order of
 magnitude between runs.
+
+## 2026-11-09 — soft floors (ROADMAP P2/S2)
+
+`suki` M152 borrow: a tag ranked down by weight, never hidden.
+
+  `KINDRED_FLOORS="gore=0.15,non-con=0.2"` · `--floor gore=0.15` · `&floor=Marvel:0.45` ·
+  `&floors=off`. Multiplicative on the final score, capped 0.50 each and 0.60 together,
+  reported in `meta.floors`, and rendered on the page in both the SSR and the SPA.
+
+Why not a `soft_floor` table (suki's shape): kindred.db is opened read-only by the server — the
+invariant every read rests on, and the reason arena votes go to a file. Floors are config data.
+
+Measured, seed 30788489, n=10: `&floor=Marvel:0.45` changes the order, 17 of 1,200 candidates
+carry the tag, the response still returns 10 works; `&floors=off` reproduces the unfixtured order
+byte-identically; 0.9 is a 400 naming the cap; an unmatched name reports `applied:false` and says
+to check the spelling. Tests 113 passed. Gate: four FLOOR arms. A11Y 79 passed.
+
+Found on the way, in a browser and not in curl: the gravity note and the new floor note were
+server-rendered only. The SPA re-rendered the list and dropped both, so the lean was invisible to
+every reader with JavaScript. `Results.svelte` and `Work.svelte` now render them with their
+toggles.
