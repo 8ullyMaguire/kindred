@@ -19,10 +19,28 @@ name = "kindred-ingest"
 path = "src/bin/kindred_ingest.rs"
 required-features = ["ingest"]
 
+# The only binary that links a model, and it runs on the build host, once per corpus version —
+# never in a request. Same isolation argument as ingest: `cargo build --release` still produces
+# a server with no model in it, which `strings target/release/kindred-rs | grep -ci candle`
+# proves with a zero.
+[[bin]]
+name = "kindred-embed"
+path = "src/bin/kindred_embed.rs"
+required-features = ["embed-model"]
+
 [features]
 # Off by default so `cargo build --release` produces a server with no network stack
 # and no HTML parser in it. `cargo build --release --features ingest` produces both.
 ingest = ["dep:reqwest", "dep:scraper", "dep:chrono"]
+# Off by default so the server binary links no inference engine. What it links instead is the
+# sidecar the builder writes: a table of f32 rows, read by `src/embed.rs`.
+embed-model = [
+  "dep:candle-core",
+  "dep:candle-nn",
+  "dep:candle-transformers",
+  "dep:tokenizers",
+  "dep:safetensors",
+]
 
 [dependencies]
 axum = { version = "0.8", features = ["macros"] }
@@ -48,6 +66,11 @@ reqwest = { version = "0.12", optional = true, default-features = false, feature
   "rustls-tls",
   "gzip",
 ] }
+candle-core = { version = "0.11", optional = true }
+candle-nn = { version = "0.11", optional = true }
+candle-transformers = { version = "0.11", optional = true }
+tokenizers = { version = "0.23", default-features = false, features = ["onig"], optional = true }
+safetensors = { version = "0.8", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

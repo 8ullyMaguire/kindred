@@ -119,6 +119,16 @@
         {/if}
       </p>
     {/if}
+    {#if meta?.embed}
+      <p class="note embed" data-embed={meta.embed.applied ? 'applied' : 'off'}>
+        {#if meta.embed.applied}
+          Ranked with a semantic lean of {Number(meta.embed.weight).toFixed(2)} over {meta.embed.works}
+          works — text vectors, not just tags.
+        {:else}
+          No semantic lean on this ranking: {meta.embed.reason || 'no embeddings'}.
+        {/if}
+      </p>
+    {/if}
     {#if meta}
       <p class="meta-line">
         {meta.pool.scored} candidates scored · {meta.pool.returned} shown ·

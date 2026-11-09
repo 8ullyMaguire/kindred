@@ -103,10 +103,19 @@ fn engine(state: &AppState) -> AppResult<Engine> {
     let index = state.index().ok_or(AppError::Warming)?;
     // One constructor for pages and API alike: a pool built by a page must be
     // reusable by an API call on the same seed, and vice versa.
+    let embed = if state
+        .embed_off
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        None
+    } else {
+        state.embed.clone()
+    };
     Ok(Engine::new(state.corpus.clone(), index)
         .with_cache(state.pool_cache.clone())
         .with_profile(state.owner_profile.clone())
-        .with_graph(state.tag_graph.clone()))
+        .with_graph(state.tag_graph.clone())
+        .with_embeddings(embed))
 }
 
 // ---------------------------------------------------------------- health
@@ -163,6 +172,20 @@ async fn health(State(state): State<SharedState>) -> Response {
         // The search snapshot is a second corpus-derived artefact; a reader who asks
         // "is search working?" deserves the same answer shape as the mirror.
         "search": search_status(&state),
+        // The semantic axis is a third. `loaded` with `off` means the sidecar is from a
+        // different mirror and the server is refusing to lean on it — a state worth naming.
+        "embed": match state.embed.as_ref() {
+            Some(e) => json!({
+                "loaded": true,
+                "off": state.embed_off.load(Ordering::SeqCst),
+                "dims": e.dims,
+                "works": e.works(),
+                "tags": e.tags(),
+                "stamp": e.stamp,
+                "weight": state.cfg.embed_weight,
+            }),
+            None => json!({ "loaded": false, "weight": state.cfg.embed_weight }),
+        },
         // B12: the per-profile ceilings this build enforces, and which profiles are disabled.
         // Published so a client (and the gate) can read them without spending API budget.
         "algo_budget": crate::tune::ALGO_BUDGET_MS
@@ -657,6 +680,7 @@ async fn recommend(
     let overrides = crate::tune::parse_overrides(q.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     let gravity_raw = q.get("gravity").cloned();
     let floor_raw = q.get("floor").cloned();
+    let embed_raw = q.get("embed").cloned();
     let floors_off = q
         .get("floors")
         .map(|v| v.trim().eq_ignore_ascii_case("off"))
@@ -672,6 +696,7 @@ async fn recommend(
         overrides,
         gravity_raw,
         floor_raw,
+        embed_raw,
         floors_off,
     )
     .await
@@ -717,6 +742,9 @@ async fn recommend_post(
     let floor_raw = body
         .get("floor")
         .and_then(|v| v.as_str().map(|s| s.to_string()));
+    let embed_raw = body
+        .get("embed")
+        .and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| v.as_f64().map(|f| f.to_string())));
     let floors_off = body
         .get("floors")
         .and_then(|v| v.as_str())
@@ -733,6 +761,7 @@ async fn recommend_post(
         overrides,
         gravity_raw,
         floor_raw,
+        embed_raw,
         floors_off,
     )
     .await
@@ -749,6 +778,7 @@ async fn recommend_inner(
     overrides: std::collections::BTreeMap<String, f64>,
     gravity_raw: Option<String>,
     floor_raw: Option<String>,
+    embed_raw: Option<String>,
     floors_off: bool,
 ) -> AppResult<Response> {
     let key = client_key(&headers);
@@ -805,6 +835,8 @@ async fn recommend_inner(
     // defaults, `&floors=off` removes them, and a bad weight is a 400 with the cap in it.
     let floors =
         crate::pages::resolve_floors_raw(&state, floor_raw.as_deref(), floors_off)?;
+    // The semantic axis: same policy at the edge, same 400 above the cap.
+    let embed = crate::pages::resolve_embed(&state, embed_raw.as_deref())?;
     let resp = blocking(state.clone(), move |s| {
         let eng = engine(s)?;
         eng.recommend(
@@ -813,6 +845,7 @@ async fn recommend_inner(
                 .with_algo(algo_for_work)
                 .with_overrides(overrides_for_work)
                 .with_gravity(Some(gravity))
+                .with_embed(Some(embed))
                 .with_floors(floors.clone()),
         )
     })

@@ -124,6 +124,10 @@ pub struct RecMeta {
     /// `{applied:false, reason}` when a name matched nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub floors: Option<serde_json::Value>,
+    /// The semantic axis as this answer used it: `{applied, weight, dims, works, stamp}` or
+    /// `{applied:false, reason}`. Never a silent zero.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embed: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]

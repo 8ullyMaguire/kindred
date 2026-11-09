@@ -679,6 +679,70 @@ else
   skip "FLOOR: python3 is needed to derive the tag name"
 fi
 
+# The semantic axis: a lean that is present, reported, capped, removable — and honest when the
+# sidecar is absent. The "absent" arm is the one a fresh checkout runs, so it is a real branch,
+# not a fallback: an instance with no embeddings must say so rather than lean by zero.
+if command -v python3 >/dev/null 2>&1; then
+  SEED_E=30788489
+  EMB_LOADED=$(curl -s --max-time 30 "$BASE/api/v1/health" | python3 -c 'import json,sys
+try:
+    print("1" if (json.load(sys.stdin).get("embed") or {}).get("loaded") else "0")
+except Exception:
+    print("0")' 2>/dev/null)
+  curl -s --max-time 180 "$BASE/api/v1/recommend?seed=$SEED_E&n=10&embed=0" -o /tmp/gate_emb_a.json
+  curl -s --max-time 180 "$BASE/api/v1/recommend?seed=$SEED_E&n=10&embed=0.25" -o /tmp/gate_emb_b.json
+  curl -s --max-time 180 "$BASE/api/v1/recommend?seed=$SEED_E&n=10" -o /tmp/gate_emb_c.json
+  EMB_BAD=$(curl -s -o /tmp/gate_embed_bad.json -w '%{http_code}' --max-time 60 "$BASE/api/v1/recommend?seed=$SEED_E&n=5&embed=0.9")
+  python3 - <<'PY' > /tmp/gate_embed.txt
+import json
+def ids(p):
+    return [i["id"] for i in json.load(open(p))["items"]]
+try:
+    a, b, c = ids('/tmp/gate_emb_a.json'), ids('/tmp/gate_emb_b.json'), ids('/tmp/gate_emb_c.json')
+    m = json.load(open('/tmp/gate_emb_b.json'))["meta"].get("embed") or {}
+    reason = json.load(open('/tmp/gate_emb_b.json'))["meta"].get("embed", {}).get("reason") or ""
+except Exception:
+    a = b = c = []
+    m, reason = {}, ""
+print("APPLIED=%s" % ("1" if m.get("applied") else "0"))
+print("REASON=%s" % ("1" if reason else "0"))
+print("CHANGED=%s" % ("1" if a and a != b else "0"))
+print("SAME_LEN=%s" % ("1" if a and len(a) == len(b) else "0"))
+print("OFF_SAME=%s" % ("1" if a and a == c else "0"))
+PY
+  APPLIED_E=$(sed -n 's/^APPLIED=//p' /tmp/gate_embed.txt)
+  REASON_E=$(sed -n 's/^REASON=//p' /tmp/gate_embed.txt)
+  CHANGED_E=$(sed -n 's/^CHANGED=//p' /tmp/gate_embed.txt)
+  SAMELEN_E=$(sed -n 's/^SAME_LEN=//p' /tmp/gate_embed.txt)
+  OFF_E=$(sed -n 's/^OFF_SAME=//p' /tmp/gate_embed.txt)
+  if [ "$EMB_LOADED" = "1" ]; then
+    if [ "${APPLIED_E:-0}" = "1" ] && [ "${CHANGED_E:-0}" = "1" ] && [ "${SAMELEN_E:-0}" = "1" ]; then
+      ok "EMBED: &embed=0.25 leans, moves the order and returns the same number of works"
+    else
+      bad "EMBED: &embed=0.25 did not bite (applied=${APPLIED_E:-?} changed=${CHANGED_E:-?} len=${SAMELEN_E:-?})"
+    fi
+    if [ "${OFF_E:-0}" = "1" ]; then
+      ok "EMBED: &embed=0 returns the neutral order exactly"
+    else
+      bad "EMBED: &embed=0 differs from the no-parameter order"
+    fi
+  else
+    if [ "${REASON_E:-0}" = "1" ]; then
+      ok "EMBED: no sidecar loaded, and the answer says why instead of leaning by zero"
+    else
+      bad "EMBED: no sidecar loaded and the answer did not report that"
+    fi
+    skip "EMBED: the lean itself needs a sidecar (kindred-embed)"
+  fi
+  if [ "$EMB_BAD" = "400" ] && grep -q "0.3" /tmp/gate_embed_bad.json; then
+    ok "EMBED: a weight above the cap is a 400 that names the cap"
+  else
+    bad "EMBED: embed=0.9 answered $EMB_BAD without naming the cap"
+  fi
+else
+  skip "EMBED: python3 is needed to compare the two orders"
+fi
+
 # Theme pages must not claim a tag count they cannot show. /themes/255 rendered a heading, the
 # stored size "60 tags", and "Nothing to list here yet." — the member table was never filled for
 # that family. The page now prints the count it actually has, and names the gap.

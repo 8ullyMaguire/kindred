@@ -40,6 +40,7 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
         "--min-readers",
         "--dump-users",
         "--gravity",
+        "--embed",
         "--compare",
     ];
     let mut server_args: Vec<String> = Vec::new();
@@ -76,9 +77,14 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
         .ok()
         .map(std::sync::Arc::new);
     let graph = kindred_rs::taggraph::open(&cfg.search_db, &cfg.tag_graph).map(std::sync::Arc::new);
+    let embeddings = kindred_rs::embed::Embedding::open(&cfg.embeddings)
+        .ok()
+        .flatten()
+        .map(std::sync::Arc::new);
     let engine = kindred_rs::engine::Engine::new(corpus.clone(), idx.clone())
         .with_profile(profile)
-        .with_graph(graph);
+        .with_graph(graph)
+        .with_embeddings(embeddings);
 
     // `--compare A B` is the measurement, not a re-run: two dumps, paired by reader, and the
     // same bootstrap the promotion gate uses.
@@ -140,6 +146,15 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
             kindred_rs::profile::MAX_GRAVITY
         );
     }
+    let embed: f64 = flag_value(args, "--embed")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(cfg.embed_weight);
+    if !(0.0..=kindred_rs::embed::MAX_EMBED).contains(&embed) {
+        anyhow::bail!(
+            "--embed must be within 0..={} (got {embed})",
+            kindred_rs::embed::MAX_EMBED
+        );
+    }
 
     let algo = flag_value(args, "--algo").unwrap_or_default();
     let against = flag_value(args, "--against").unwrap_or_default();
@@ -161,6 +176,7 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
         let lists = engine.corpus.reader_lists(3, max_readers)?;
         let req_a = kindred_rs::engine::RecReq::new(k, engine.cfg_pool_cap(), "full".into())
             .with_gravity(Some(gravity))
+            .with_embed(Some(embed))
             .with_algo(if algo.is_empty() || algo == "full" {
                 None
             } else {
@@ -729,12 +745,47 @@ fn main() -> anyhow::Result<()> {
     }
     let tag_graph =
         kindred_rs::taggraph::open(&cfg.search_db, &cfg.tag_graph).map(Arc::new);
+    // The semantic axis is optional in a way the others are not: a sidecar built from a
+    // different mirror must not be used at all, because the ids still resolve and the vectors
+    // would score confidently against the wrong works. The stamp check happens once the index
+    // is loaded (below); here we only refuse a file that does not parse.
+    let embed = match kindred_rs::embed::Embedding::open(&cfg.embeddings) {
+        Ok(Some(e)) => {
+            tracing::info!(
+                path = %cfg.embeddings.display(),
+                dims = e.dims,
+                works = e.works(),
+                tags = e.tags(),
+                stamp = %e.stamp,
+                weight = cfg.embed_weight,
+                "embeddings loaded"
+            );
+            Some(Arc::new(e))
+        }
+        Ok(None) => {
+            tracing::warn!(
+                path = %cfg.embeddings.display(),
+                "no embeddings sidecar; the semantic axis is off and every ranking says so"
+            );
+            None
+        }
+        Err(e) => {
+            tracing::error!(
+                path = %cfg.embeddings.display(),
+                why = %e,
+                "embeddings sidecar rejected; the semantic axis is off"
+            );
+            None
+        }
+    };
     let state = Arc::new(kindred_rs::AppState {
         corpus: corpus.clone(),
         lists: lists.map(Arc::new),
         fandom_edges,
         owner_profile,
         tag_graph,
+        embed,
+        embed_off: std::sync::atomic::AtomicBool::new(false),
         index: RwLock::new(None),
         ready: AtomicBool::new(false),
         started: Instant::now(),
@@ -791,6 +842,28 @@ fn main() -> anyhow::Result<()> {
                         "index loaded"
                     );
                     let idx = Arc::new(idx);
+                    // A sidecar built from a different mirror scores confidently against the
+                    // wrong works: the ids still resolve, so nothing else would catch it.
+                    if let Some(e) = loader_state.embed.as_ref() {
+                        let built_count: u64 = e
+                            .stamp
+                            .rsplit('@')
+                            .next()
+                            .and_then(|n| n.trim().parse().ok())
+                            .unwrap_or(0);
+                        if built_count != idx.total_works {
+                            tracing::warn!(
+                                built = %e.stamp,
+                                live = %idx.mirror_version,
+                                live_works = idx.total_works,
+                                "embeddings were built from a different mirror; the semantic \
+                                 axis is off until `kindred-embed` runs again"
+                            );
+                            loader_state
+                                .embed_off
+                                .store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
                     if let Ok(mut slot) = loader_state.index.write() {
                         *slot = Some(idx.clone());
                     }

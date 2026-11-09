@@ -48,6 +48,16 @@
     }
     return `Soft floors (${names}) matched nothing: ${f.reason || 'no floor matched'}.`;
   });
+  // The semantic axis: text vectors, not just tags. Same rule as the other two leans — say what
+  // was used, and offer the link that removes it.
+  const embedNote = $derived.by(() => {
+    const e = meta?.embed;
+    if (!e) return null;
+    if (e.applied) {
+      return `Ranked with a semantic lean of ${Number(e.weight).toFixed(2)} over ${e.works} works — text vectors, not just tags.`;
+    }
+    return `No semantic lean on this ranking: ${e.reason || 'no embeddings'}.`;
+  });
 
   // Toggle links keep every other parameter, so removing one lean does not reset the others.
   function toggleParam(name, value) {
@@ -229,6 +239,14 @@
           {floorsNote}
           {#if meta.floors?.applied}
             <a href={toggleParam('floors', 'off')}>Rank without the floors</a>
+          {/if}
+        </p>
+      {/if}
+      {#if embedNote}
+        <p class="note embed" data-embed={meta.embed?.applied ? 'applied' : 'off'}>
+          {embedNote}
+          {#if meta.embed?.applied}
+            <a href={toggleParam('embed', '0')}>Rank on tags alone</a>
           {/if}
         </p>
       {/if}

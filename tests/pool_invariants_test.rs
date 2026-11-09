@@ -45,6 +45,8 @@ fn setup(name: &str) -> Engine {
         gravity: 0.12,
         soft_floors: String::new(),
         parsed_floors: Vec::new(),
+        embeddings: std::path::PathBuf::from("/nonexistent/embeddings.bin"),
+        embed_weight: 0.0,
         tag_graph: std::path::PathBuf::from("/nonexistent/tag-graph.bin"),
         search_db: std::path::PathBuf::from("/tmp/kindred-test-search.db"),
         state_db: None,

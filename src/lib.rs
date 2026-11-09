@@ -6,6 +6,7 @@ pub mod assets;
 pub mod catalog;
 pub mod config;
 pub mod corpus;
+pub mod embed;
 pub mod engine;
 pub mod floor;
 pub mod error;

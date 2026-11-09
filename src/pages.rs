@@ -70,6 +70,27 @@ pub(crate) fn resolve_gravity(state: &AppState, raw: &Option<String>) -> AppResu
     Ok(g)
 }
 
+/// `&embed=` as a number in 0..=MAX_EMBED; absent means the instance default; `0` means neutral.
+pub(crate) fn resolve_embed(state: &AppState, raw: Option<&str>) -> AppResult<f64> {
+    let Some(text) = raw else {
+        return Ok(state.cfg.embed_weight);
+    };
+    let w: f64 = text.trim().parse().map_err(|_| {
+        AppError::BadRequest(format!(
+            "embed must be a number in 0..={}, got {:?}",
+            crate::embed::MAX_EMBED,
+            text
+        ))
+    })?;
+    if !(0.0..=crate::embed::MAX_EMBED).contains(&w) {
+        return Err(AppError::BadRequest(format!(
+            "embed {w} is outside 0..={}; above the cap the similarity stops being a lean",
+            crate::embed::MAX_EMBED
+        )));
+    }
+    Ok(w)
+}
+
 /// The soft floors for one request: the instance's defaults, plus anything `&floor=` adds,
 /// minus everything if `&floors=off`. Policy at the edge, the same way gravity is resolved —
 /// the engine never reads the environment for this.
@@ -118,10 +139,16 @@ pub(crate) fn resolve_floors_raw(
 
 pub(crate) fn engine(state: &AppState) -> AppResult<Engine> {
     let index = state.index().ok_or(AppError::Warming)?;
+    let embed = if state.embed_off.load(std::sync::atomic::Ordering::SeqCst) {
+        None
+    } else {
+        state.embed.clone()
+    };
     Ok(Engine::new(state.corpus.clone(), index)
         .with_cache(state.pool_cache.clone())
         .with_profile(state.owner_profile.clone())
-        .with_graph(state.tag_graph.clone()))
+        .with_graph(state.tag_graph.clone())
+        .with_embeddings(embed))
 }
 
 // ------------------------------------------------------------------ pages
@@ -372,6 +399,10 @@ async fn work_page(
         Ok(g) => g,
         Err(e) => return error_page(&state, e),
     };
+    let embed = match resolve_embed(&state, q.get("embed").map(String::as_str)) {
+        Ok(w) => w,
+        Err(e) => return error_page(&state, e),
+    };
     // Two steps, because they have different deadlines. The card is a row lookup; the
     // recommendation is a pool build, measured at 40-120 s cold and over 240 s when the
     // disk is busy (the backup drill saturates it). A page that waits four minutes for a
@@ -398,6 +429,7 @@ async fn work_page(
                 id,
                 &RecReq::new(10, s.cfg.pool_cap as usize, s.cfg.tune.clone())
                     .with_gravity(Some(gravity))
+                    .with_embed(Some(embed))
                     .with_floors(floors.clone())
                     .with_algo(algo.clone())
                     .with_overrides(overrides.clone()),
@@ -452,6 +484,7 @@ async fn work_page(
             );
             ssr.push_str(&gravity_sentence(&boot["meta"]));
             ssr.push_str(&floors_sentence(&boot["meta"]));
+            ssr.push_str(&embed_sentence(&boot["meta"]));
             ssr.push_str(&format!("<p class=\"datetime\">{}</p>", esc(&card.updated)));
             ssr.push_str("<h3>More like this</h3>");
             match boot["recommendations"].as_array() {
@@ -520,6 +553,10 @@ async fn recommend_page(
         Ok(g) => g,
         Err(e) => return error_page(&state, e),
     };
+    let embed = match resolve_embed(&state, q.get("embed").map(String::as_str)) {
+        Ok(w) => w,
+        Err(e) => return error_page(&state, e),
+    };
     // ?algo= names a weight profile; &w.* overrides individual weights. Both are
     // echoed in meta so a shared link is a reproducible experiment.
     let algo = q.get("algo").map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
@@ -534,6 +571,7 @@ async fn recommend_page(
             id,
             &RecReq::new(n.min(s.cfg.max_results as usize), s.cfg.pool_cap as usize, tune)
                 .with_gravity(Some(gravity))
+                .with_embed(Some(embed))
                 .with_floors(floors.clone())
                 .with_algo(algo)
                 .with_overrides(overrides),
@@ -561,6 +599,7 @@ async fn recommend_page(
         Ok(boot) => {
             let mut ssr = gravity_sentence(&boot["meta"]);
             ssr.push_str(&floors_sentence(&boot["meta"]));
+            ssr.push_str(&embed_sentence(&boot["meta"]));
             ssr.push_str(
                 &boot["items"]
                     .as_array()
@@ -853,6 +892,33 @@ pub(crate) fn gravity_sentence(meta: &Value) -> String {
             .unwrap_or("no owner profile");
         format!(
             "<p class=\"note gravity\" data-gravity=\"off\">No owner lean on this ranking: {}</p>",
+            esc(reason)
+        )
+    }
+}
+
+/// The semantic axis as a sentence, in the same shape as gravity and floors: what it leaned on,
+/// how hard, and the link that removes it.
+pub(crate) fn embed_sentence(meta: &Value) -> String {
+    let Some(e) = meta.get("embed") else {
+        return String::new();
+    };
+    let applied = e.get("applied").and_then(|v| v.as_bool()).unwrap_or(false);
+    if applied {
+        let weight = e.get("weight").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let works = e.get("works").and_then(|v| v.as_u64()).unwrap_or(0);
+        format!(
+            "<p class=\"note embed\" data-embed=\"applied\">Ranked with a semantic lean of \
+             {weight:.2} over {works} works — text vectors, not just tags. \
+             <a href=\"?embed=0\">Rank on tags alone</a>.</p>"
+        )
+    } else {
+        let reason = e
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("no embeddings sidecar");
+        format!(
+            "<p class=\"note embed\" data-embed=\"off\">No semantic lean on this ranking: {}</p>",
             esc(reason)
         )
     }

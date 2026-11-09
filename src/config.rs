@@ -61,6 +61,10 @@ pub struct Config {
     pub soft_floors: String,
     /// `soft_floors` parsed once at validate(); the request path only reads this.
     pub parsed_floors: Vec<crate::floor::SoftFloor>,
+    /// Precomputed text embeddings (`kindred-embed`). Absent means every surface says so.
+    pub embeddings: PathBuf,
+    /// How hard the ranking leans on the embedding cosine, 0..=MAX_EMBED.
+    pub embed_weight: f64,
 }
 
 impl Config {
@@ -123,6 +127,14 @@ impl Config {
                 .unwrap_or(0.12),
             soft_floors: std::env::var("KINDRED_FLOORS").unwrap_or_default(),
             parsed_floors: Vec::new(),
+            embeddings: env_path("KINDRED_EMBEDDINGS").unwrap_or_else(|| {
+                let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+                PathBuf::from(home).join(".cache/kindred-rs/embeddings.bin")
+            }),
+            embed_weight: std::env::var("KINDRED_EMBED")
+                .ok()
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .unwrap_or(crate::embed::DEFAULT_EMBED),
             catalog: env_path("KINDRED_CATALOG").or_else(|| {
                 let p = PathBuf::from("/home/alvaro/kindling-data/harvest-catalog.json");
                 if p.is_file() { Some(p) } else { None }
@@ -153,6 +165,8 @@ impl Config {
                 "--profile" => cfg.profile = PathBuf::from(take(&mut i)?),
                 "--gravity" => cfg.gravity = take(&mut i)?.parse().unwrap_or(-1.0),
                 "--floor" => cfg.soft_floors = take(&mut i)?,
+                "--embeddings" => cfg.embeddings = PathBuf::from(take(&mut i)?),
+                "--embed" => cfg.embed_weight = take(&mut i)?.parse().unwrap_or(-1.0),
                 "--web-dir" => cfg.web_dir = PathBuf::from(take(&mut i)?),
                 "--mode" => cfg.mode = take(&mut i)?,
                 "--cache" => cfg.cache_file = PathBuf::from(take(&mut i)?),
@@ -208,6 +222,15 @@ impl Config {
                  and does not become the ranking), got {}",
                 crate::profile::MAX_GRAVITY,
                 self.gravity
+            ));
+        }
+        // Same shape for the second prior: over the cap the cosine stops being a lean.
+        if !(0.0..=crate::embed::MAX_EMBED).contains(&self.embed_weight) {
+            errors.push(format!(
+                "embed weight must be within 0..={} (above the cap the similarity stops being a \
+                 lean and becomes the ranking), got {}",
+                crate::embed::MAX_EMBED,
+                self.embed_weight
             ));
         }
         for name in &self.algo_kill {

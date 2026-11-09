@@ -46,6 +46,12 @@ pub struct AppState {
     pub owner_profile: Option<Arc<crate::profile::OwnerProfile>>,
     /// Precomputed tag -> works graph (ROADMAP P2). None means pools fall back to the mirror.
     pub tag_graph: Option<Arc<crate::taggraph::TagGraph>>,
+    /// Precomputed text embeddings (`kindred-embed`). `None` means no sidecar: every surface
+    /// then says the axis is absent instead of scoring against an empty vector.
+    pub embed: Option<Arc<crate::embed::Embedding>>,
+    /// Set when the sidecar's stamp disagrees with the live mirror. Sticky: the file is fixed by
+    /// running `kindred-embed`, not by waiting.
+    pub embed_off: AtomicBool,
     /// AO3's media taxonomy from the harvest catalogue. `None` when absent.
     pub catalog: Option<Arc<crate::catalog::Catalog>>,
     /// Full-mirror tag association. Empty until the first request that needs it:

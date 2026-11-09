@@ -21,6 +21,9 @@ pub struct Engine {
     /// Precomputed tag -> works graph (ROADMAP P2). When present, candidate generation reads
     /// the 505 MB search snapshot instead of grouping 3.99M rows of the 1.9 GB mirror.
     graph: Option<Arc<crate::taggraph::TagGraph>>,
+    /// Precomputed text embeddings. `None` means the semantic axis is off for every request and
+    /// the meta says so — never a silent zero score.
+    embed: Option<Arc<crate::embed::Embedding>>,
 }
 
 #[derive(Debug, Clone)]
@@ -39,6 +42,9 @@ pub struct RecReq {
     pub gravity: Option<f64>,
     /// Tags this request ranks down, with a weight each (never hides). Empty means none.
     pub floors: Vec<crate::floor::SoftFloor>,
+    /// How hard this request leans on the embedding cosine. `None` means "not a ranking
+    /// surface"; `Some(0.0)` means "this surface must not lean" and says so in the meta.
+    pub embed: Option<f64>,
 }
 
 impl RecReq {
@@ -51,7 +57,13 @@ impl RecReq {
             overrides: Default::default(),
             gravity: None,
             floors: Vec::new(),
+            embed: None,
         }
+    }
+
+    pub fn with_embed(mut self, embed: Option<f64>) -> Self {
+        self.embed = embed;
+        self
     }
 
     pub fn with_gravity(mut self, gravity: Option<f64>) -> Self {
@@ -83,6 +95,7 @@ impl Engine {
             cache: None,
             profile: None,
             graph: None,
+            embed: None,
         }
     }
 
@@ -116,6 +129,11 @@ impl Engine {
 
     pub fn with_graph(mut self, graph: Option<Arc<crate::taggraph::TagGraph>>) -> Self {
         self.graph = graph;
+        self
+    }
+
+    pub fn with_embeddings(mut self, embed: Option<Arc<crate::embed::Embedding>>) -> Self {
+        self.embed = embed;
         self
     }
 
@@ -210,6 +228,12 @@ impl Engine {
         }
 
         // Weighting is the cheap part, and it is where an algorithm lives.
+        // The seed's direction in embedding space: the mean of its tags' vectors. Computed once
+        // per request (~12 tags × 384 floats), never per candidate.
+        let theme: Option<Vec<f32>> = match (req.embed, self.embed.as_deref()) {
+            (Some(w), Some(e)) if w > 0.0 => e.theme(&seed_ids),
+            _ => None,
+        };
         let mut ranked: Vec<(
             usize,
             f64,
@@ -260,6 +284,25 @@ impl Engine {
                     }
                 }
             }
+            // The semantic axis, as a second convex blend. Two blends compose: both stay leans,
+            // neither can swamp the other, and `Σw = 1` is untouched because this is not an
+            // eighth signal. `sim` is clamped at zero: a cosine below zero is anti-similar, and
+            // ranking by "least opposite" is not a signal anyone asked for.
+            if let (Some(w), Some(th)) = (req.embed, theme.as_ref()) {
+                if w > 0.0 {
+                    if let Some(v) = self.embed.as_deref().and_then(|e| e.work(row.id)) {
+                        let sim = crate::embed::Embedding::dot(th, v).clamp(0.0, 1.0);
+                        components.insert("embed".to_string(), sim);
+                        evidence.push(Evidence {
+                            signal: "embed",
+                            raw: sim,
+                            weight: w,
+                            contribution: sim * w,
+                        });
+                        score = (1.0 - w) * score + w * sim;
+                    }
+                }
+            }
             // Soft floors last: they multiply the blended score, so neither the weights nor the
             // prior can undo them, and a work that matches nothing is untouched.
             let mut floor_hit: Option<crate::floor::Applied> = None;
@@ -303,21 +346,32 @@ impl Engine {
             .map(|(pos, item)| (item.0, pos))
             .collect();
 
-        let mmr_input: Vec<(usize, f64, Vec<TagId>)> = ranked
+        let mmr_input: Vec<(usize, f64, (i64, Vec<TagId>))> = ranked
             .iter()
             .map(|(i, score, _, _, _)| {
                 (
                     *i,
                     *score,
-                    pool.rows[*i]
-                        .tags
-                        .iter()
-                        .map(|t| *t as TagId)
-                        .collect::<Vec<TagId>>(),
+                    (
+                        pool.rows[*i].id,
+                        pool.rows[*i]
+                            .tags
+                            .iter()
+                            .map(|t| *t as TagId)
+                            .collect::<Vec<TagId>>(),
+                    ),
                 )
             })
             .collect();
-        let picked = mmr::apply(mmr_input, req.n, tune.mmr_lambda, |a, b| mmr::jaccard(a, b));
+        let embed_mmr = self.embed.clone();
+        let picked = mmr::apply(mmr_input, req.n, tune.mmr_lambda, |a, b| {
+            // Same topic in different words is what the semantic axis is for; when either work
+            // has no vector, tag overlap is still the honest measure.
+            match embed_mmr.as_deref().and_then(|e| e.work_sim(a.0, b.0)) {
+                Some(sim) => sim.max(mmr::jaccard(&a.1, &b.1)),
+                None => mmr::jaccard(&a.1, &b.1),
+            }
+        });
 
         let mut rank_pos: HashMap<usize, usize> = HashMap::new();
         for (pos, item) in ranked.iter().enumerate() {
@@ -416,6 +470,43 @@ impl Engine {
             ))
         };
 
+        // The semantic axis, reported the same way: used, or why not.
+        let embed_report: Option<serde_json::Value> = match req.embed {
+            None => None,
+            Some(w) => match (self.embed.as_deref(), theme.is_some()) {
+                (None, _) => Some(serde_json::json!({
+                    "applied": false,
+                    "weight": 0.0,
+                    "requested": w,
+                    "reason": "no embeddings sidecar loaded",
+                })),
+                (Some(e), false) => Some(serde_json::json!({
+                    "applied": false,
+                    "weight": 0.0,
+                    "requested": w,
+                    "dims": e.dims,
+                    "works": e.works(),
+                    "reason": "the seed's tags have no vectors; nothing to lean with",
+                })),
+                (Some(e), true) if w <= 0.0 => Some(serde_json::json!({
+                    "applied": false,
+                    "weight": 0.0,
+                    "requested": w,
+                    "dims": e.dims,
+                    "works": e.works(),
+                    "reason": "embed weight is 0 on this request",
+                })),
+                (Some(e), true) => Some(serde_json::json!({
+                    "applied": true,
+                    "weight": w,
+                    "dims": e.dims,
+                    "works": e.works(),
+                    "tags": e.tags(),
+                    "stamp": e.stamp,
+                })),
+            },
+        };
+
         let meta = RecMeta {
             tune: tune.name.clone(),
             weights: tune.weights.clone(),
@@ -433,6 +524,7 @@ impl Engine {
             seed,
             gravity: gravity_report,
             floors: floors_report,
+            embed: embed_report,
         };
 
         phase.log(seed, items.len());
