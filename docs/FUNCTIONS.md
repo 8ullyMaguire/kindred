@@ -2,11 +2,22 @@
 
 Kindred is a self-hosted, offline reader's companion for Archive of Our Own: a single Rust/Axum static binary that serves a 1.9 GB metadata mirror of 116,433 works and 3.95 million tag rows from SQLite, answering every page — recommendation, search, catalogue, feed and statistic — from that local mirror with no network call in any request path, no JavaScript framework on the server side, no database server and no Python or Node in production.
 
+## The semantic axis
+
+Every work also has a 384-dimension vector of its own title, summary and tags, computed offline by
+`kindred-embed` (a 22.7 M-parameter MiniLM through candle, behind the `embed-model` feature) and
+read by the server as a `.bin` table — the server links no model, and `strings kindred-rs | grep -ci
+candle` is 0. A request leans on it with `&embed=<0..0.3>`; the ranking blends
+`score' = (1−w)·score + w·cos(seed theme, work)` after gravity and before the floors, and MMR
+diversifies on the same cosine when both works have a vector. Every answer reports `meta.embed`
+(`applied`, `weight`, `hits`, `of`, or the reason it did not lean), `health.embed` reports coverage,
+and the page says the lean in words with a link that removes it.
+
 ## Pages (server-rendered HTML)
 
 - `/` — landing page, twelve hand-reasoned picks round-robin across four shelves (hidden gem, loved, longfic, fandom leaders), each with the number that put it there.
 - `/works/{id}` — a work's own page: its AO3 metadata, its tags, its summary, and a recommendation list around it (degrades to the work alone with a named notice when the pool times out).
-- `/recommend?seed=…` — recommendations for one work, with the algorithm, the gravity pull, the soft floors that bit and any degraded signals named. `&floor=tag:weight` ranks a tag down (never hides it), `&floors=off` strips the instance's floors, `&gravity=0` shows the neutral ranking.
+- `/recommend?seed=…` — recommendations for one work, with the algorithm, the gravity pull, the soft floors that bit and any degraded signals named. `&floor=tag:weight` ranks a tag down (never hides it), `&floors=off` strips the instance's floors, `&gravity=0` shows the neutral ranking, `&embed=0.2` leans on the text-embedding axis (and `&embed=0` removes it).
 - `/search` — the full boolean query language over titles, authors, summaries and tags (field prefixes, ranges, `|`/`OR`, `&`/`AND`, `-`/`NOT`, parentheses, trailing-`*` prefixes), with sorting, facets and pagination.
 - `/tags/{id}` — a tag's page: its works, its co-occurrence neighbours, its support.
 - `/fandoms` — every fandom in the mirror with its work count.

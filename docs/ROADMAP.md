@@ -546,3 +546,18 @@ those against a live corpus for a month. These are the rows worth taking. None o
 One estate row follows from S1/S6 and is not in this repository's gift: `polaris-taste::ThemeRecipe` (mode + weighted sources + seeds +
 negative weight, serde, `mode` as data) is the contract that makes S1 comparable across products. Kindred's C5 (`polaris-rank`, MMR +
 declarative weight profiles) is the natural home; the alternative — a fourth vocabulary — is what this cross-read exists to prevent.
+
+## P3 — the semantic axis (2026-11-09)
+
+The tags are a controlled vocabulary somebody else maintains; the summary is prose. Every signal
+this port has reads the tags. This row adds the one thing that reads the prose: a 384-dimension
+vector per work from `all-MiniLM-L6-v2`, computed offline by `kindred-embed` (behind the
+`embed-model` feature, never in the server binary — `strings target/release/kindred-rs | grep -ci
+candle` → 0), and read as a `.bin` sidecar.
+
+| id | row | why | status |
+| --- | --- | --- | --- |
+| E1 | **The sidecar and the builder** (`src/embed.rs`, `src/bin/kindred_embed.rs`) | 116,433 works × 384 f32 = 179 MB, read in 0.3 s at boot; one vector per work and one per tag (df ≥ 25 → 14,425), mean-pooled over title · 384 chars of summary · 12 tags, L2-normalised on load | **shipped** — `--from/--to/--with-tags/--merge` shard the build; 8.8 works/s/process at 192 tokens |
+| E2 | **A second convex blend**, `score' = (1−w)·score + w·cos(theme, work)`, after gravity and before floors, capped 0.30, `&embed=`, `meta.embed` with `hits/of`, `health.embed` with coverage | gravity set the pattern and the cap; the axis must not become the ranking | **shipped** |
+| E3 | **MMR on embedding cosine** when both works have a vector, tag Jaccard otherwise | two fics about the same idea in different words are one idea; MMR deserves a measure that knows that | **shipped** |
+| E4 | **The measurement**: `scripts/measure-embed.py` (identical top-10s, Jaccard, coverage) plus `eval --embed` for a paired recall bootstrap | decision rules fixed before the data: keep the lean only while the recall CI's lower bound stays ≥ −0.010, and set it to 0 otherwise | **open** — needs the full sidecar |
