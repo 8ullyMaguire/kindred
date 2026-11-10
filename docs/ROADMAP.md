@@ -774,8 +774,9 @@ extension and a card renderer are separate deployables talking to the HTTP API, 
 `src/corpus.rs` is the only SQLite owner and the server binary carries no network stack
 (`strings target/release/kindred-rs | grep -c rustls` = 0).
 
-84 ideas were filed to Concord (`reach-receipts.jsonl`). Sixteen of them are rows here; the rest are
-on the board. Ordering is by what the next session can actually finish, not by size of ambition.
+84 ideas were filed to Concord (`reach-receipts.jsonl`) and verified through the same API a reader
+uses: **1,327 features / 1,327 cards, 0 missing, 0 duplicated, 0 without a card** (1,243 + 84).
+Sixteen of them are rows here; the rest are on the board. Ordering is by what the next session can actually finish, not by size of ambition.
 
 ### The terminal client, which is the cheapest power surface
 
