@@ -198,6 +198,77 @@ narrows the reader's own value and is designed to be visible and settable. Kindr
 `gravity_dial = "off"` in its capabilities and its route refuses by name in code, because a
 reader-facing dial wired into an admin prior re-exposes exactly what was removed.
 
+## 6a-bis. The estate model (`gravity-model.md`) — adopted, diverged, refused
+
+`~/secondbrain/10-Projects/gravity-model.md` (2026-11-10) is the authoritative definition of what
+"gravity" means across the estate: **two fields, one blend**. An *instance field* per item, which is
+the weighted fold of the **declared sources** the operator chose; a *reader field* per reader, which
+is that reader's own learned taste with decay; and on every surface
+
+```
+rank_S(item, r) = (1 − g_S(u_r)) · local_S(item, r)  +  g_S(u_r) · instance(item)
+g_S(u_r) = min(g_max_S, g_floor_S + g_slope_S · u_r)
+```
+
+That document wins where this one disagrees. So this section states, term by term, what kindred
+already is, what it is not, and why — because "we follow the estate model" written without the
+differences is exactly the kind of claim that reads as compliance and behaves as drift.
+
+**Aligned, and gated (no change needed).**
+
+| model | kindred | proof |
+|---|---|---|
+| Invariant 1 — never disclosed | shipped 2026-11-09 (`b48da64`) and the reason this port reversed its earlier position | 5 G0 gate arms + `the_prior_moves_the_order` (different order at g=0 and g=0.30 **and** no "gravity"/"owner"/"taste" in the serialised answer) |
+| Invariant 3 — no enumeration | there is no seed-less ranking route to walk: the prior is applied only inside `Engine::recommend`, which requires a seed | measured 2026-11-10 on the live service: `/recommend` (no seed) renders the note "Paste an AO3 work URL or a work id to start" with `items: []`; `/api/v1/recommend` (no seed) answers `400 BAD_REQUEST seed= is required`; `/recommend?sort=taste` is ignored and renders the same empty page. No `sort=taste`, no `for_you` without a seed. Gate arm pending (GM4) |
+| Invariant 5 — ceiling keeps disagreement | `g ≤ 0.30`, a startup error above it | `KINDRED_GRAVITY=0.5 kindred-rs serve` exits naming the cap |
+| Invariant 6 — a stranger gets the instance field | an anonymous reader's first page is the instance field at `g_floor` | this is the shipped behaviour, not an aspiration |
+| §5 — "a gravity that does nothing" is the failure to test for | two settings, two served orders, on a fixture | the test above; the *value* is recorded in the operator log instead of `meta.gravity` (see below) |
+
+**One divergence this spec deliberately keeps, recorded so it is not read as an oversight.**
+
+*The instance field has one declared source, not a fold.* The model says the instance field is "a
+weighted fold of the feedback of the people the operator chose… not a shelf of the operator's
+favourites". Kindred has exactly one declared source — the operator's own 161 matched works and
+2,581 evidenced tags — so its fold is of length one. That is a fold, not a favourites shelf: the
+profile is `Σ w_t·e_t / Σ e_t` over evidence, it is rebuilt offline with a printed match rate
+(`offered 291 → works 161`), and no item carries a hand-set score. But a fold of one source cannot
+satisfy the *spirit* of "an aggregate with a provenance", and the corpus does carry the material for
+a second source (5,892 readers with ≥3 works, 180,697 interactions). **Adopting a second declared
+source is roadmap row GM1**, and until it ships this section says "one declared source" rather than
+"an aggregate".
+
+**Refused — with the reason, because the reason is structural, not an omission.**
+
+*The reader field.* Kindred has no accounts by design (SPEC §3: "no accounts, no login, no OAuth").
+A reader field needs a stable identity to accumulate against, and the estate model's invariant 4 —
+"the reader field belongs to its reader; the operator may not browse it" — makes that identity a
+*privacy decision*, not a storage one: the only identity kindred could mint is an opaque visitor
+cookie, and the first useful thing anyone would do with it is look at a reader's field. So the
+reader field is **refused for this product**, not deferred. What kindred has instead is session
+taste in the browser (`web/src/lib/session.js`, last 30 opened works, cleared in one click, never
+sent anywhere) — a positive term the reader owns and the operator cannot see, which is invariant 4
+satisfied by never holding the data.
+
+*The ramp `g(u)`.* With no reader field there is no `u` — the estate model is explicit that
+wall-clock tenure "measures nothing" and that a static instance-wide `g` is rejected because it is
+unobservable as a change for any single reader. Kindred's `w` is therefore the **ceiling**, exactly
+as the estate table says, and no ramp is specified here. Shipping a "ramp" over a counter kindred
+does not have would be a constant wearing the ramp's name — the same defect the model names in §5.
+
+**One conflict inside the estate document, resolved here.** `gravity-model.md` §5 says the gate for
+"a gravity that does nothing" is "two settings producing two different served orders on a fixture,
+and `meta.gravity` reporting the effective value". Invariant 1 in the same document forbids any
+field that reveals gravity exists. Both cannot hold. **Invariant 1 wins** — kindred removed
+`meta.gravity` in `b48da64` and the effective value goes to a `tracing::debug!` line the operator
+reads in the journal. Recorded here so that a future compliance pass does not "restore" the field
+in the name of the model and re-open the leak that was closed.
+
+**What a stranger's page is actually made of** (invariant 6, made checkable). The pool is tag
+co-occurrence over the corpus, collaborative co-bookmarking, and tag-graph neighbours; the intrinsic
+terms are the tune weights (`tune::SIGNALS`, `Σw = 1`) over kudos, hits and bookmarks, plus the
+lists sidecar's ratios (kudos-per-hit) for the landing shelves. Naming them here is what turns
+"honest feed" from a claim into a list a reviewer can check — roadmap row GM5 makes it a gate arm.
+
 ## 6b. Caching, limits and logs — what exists, and what measures it
 
 Written because a spec that is silent about these is not neutral: it reads as "not

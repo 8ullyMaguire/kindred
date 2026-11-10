@@ -130,6 +130,15 @@ already runs. Second, the estate's `polaris-gravity` is a *different noun* from 
 reader's dial, visible and settable, against an admin's taste that ships silent. Kindred declares
 `gravity_dial = "off"` (K8) so no future adopter wires one into the other by name-matching.
 
+**Added 2026-11-10 — the estate model changes what can be shared, not what is adopted.** `~/secondbrain/10-Projects/gravity-model.md`
+makes `polaris-taste-source` the estate's implementation of declared sources, decay and a fold with
+provenance. Kindred keeps its refusal of that crate (§Wave 3C: donor, not consumer) but adopts its
+**declaration format** as data — a `{source, weight, provenance}` sidecar (roadmap GM6) — so a fold
+that later becomes shared is shared as a noun and an interface rather than as a dependency. In the
+other direction, kindred's instance field currently has **one declared source** (the operator's own
+161 works), which is a fold of length one; SPEC §6a-bis says so plainly instead of calling it an
+aggregate, and GM1 is the row that would make the word true.
+
 ## What the extraction actually did — 2026-11-10
 
 The plan above is now half-executed, and the half that stopped is the more interesting one.
