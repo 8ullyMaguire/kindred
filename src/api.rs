@@ -251,8 +251,12 @@ async fn stats(State(state): State<SharedState>) -> AppResult<Response> {
             "weights": tune.weights,
             "mmr_lambda": tune.mmr_lambda,
             "signals": crate::tune::SIGNALS,
-            "degraded": ["embedding", "als"],
-            "note": "embedding and als are not implemented in the Rust port; they are named, not scored zero",
+            // `embedding` is NOT missing any more: it ships as a capped prior on `&embed=`
+            // (`src/embed.rs`), which is why it is not in `signals`. The note said otherwise for a
+            // release after the axis landed, and `/stats` is where a reader goes to find out what
+            // this build can and cannot do.
+            "degraded": ["als"],
+            "note": "als is not implemented in the Rust port; text embeddings ship as a capped prior on &embed= rather than as an eighth signal, so sum(w)=1 survives",
         },
         "search": {
             "scope": ["title", "authors"],
