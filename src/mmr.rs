@@ -1,44 +1,17 @@
-/// Maximal marginal relevance.
+//! Maximal marginal relevance — the arithmetic now lives in `polaris-candidates`.
+//!
+//! This file is the adapter, kept so the engine's call sites and their tests did not have to
+//! change shape during the extraction. The two properties that matter are documented where the
+//! code is: normalisation by the list's top score before the lambda blend (otherwise a weight's
+//! SCALE becomes a ranking decision), and a deterministic tie-break by position.
+
+pub use polaris_candidates::select as apply;
+
+/// Jaccard overlap of two sorted, deduplicated id lists.
 ///
-/// Scores are normalised by the list's top score BEFORE the lambda blend. The Go
-/// tree measured this: without normalisation, a tune with different absolute
-/// scale ranked differently even when the ratios were identical, which made
-/// every pre-2026-10-24 ablation suspect. The same bug is not being re-imported.
-pub fn apply<T: Clone, S, V>(items: Vec<(T, f64, V)>, k: usize, lambda: f64, similarity: S) -> Vec<T>
-where
-    S: Fn(&V, &V) -> f64,
-{
-    if items.is_empty() || k == 0 {
-        return Vec::new();
-    }
-    let top = items.iter().map(|(_, s, _)| *s).fold(f64::MIN, f64::max);
-    let normalise = |s: f64| if top > 0.0 { s / top } else { 0.0 };
-
-    let mut remaining: Vec<usize> = (0..items.len()).collect();
-    let mut chosen: Vec<usize> = Vec::with_capacity(k.min(items.len()));
-
-    while chosen.len() < k && !remaining.is_empty() {
-        let mut best: Option<(usize, f64)> = None;
-        for (pos, &idx) in remaining.iter().enumerate() {
-            let (_, score, ref vec) = items[idx];
-            let relevance = normalise(score);
-            let max_sim = chosen
-                .iter()
-                .map(|&c| similarity(vec, &items[c].2))
-                .fold(0.0f64, f64::max);
-            let value = lambda * relevance - (1.0 - lambda) * max_sim;
-            if best.map(|(_, b)| value > b).unwrap_or(true) {
-                best = Some((pos, value));
-            }
-        }
-        let Some((pos, _)) = best else { break };
-        let idx = remaining.remove(pos);
-        chosen.push(idx);
-    }
-
-    chosen.into_iter().map(|i| items[i].0.clone()).collect()
-}
-
+/// Local on purpose: kindred's tags are `u32` and the crate's are `i64`, and converting 1,200
+/// candidates' tag sets per comparison to reuse a twelve-line function would cost more than it
+/// saves. The crate carries the same function for callers whose ids are `i64`.
 pub fn jaccard(a: &[u32], b: &[u32]) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
@@ -85,17 +58,13 @@ mod tests {
             (2, 0.9, vec![1, 2]),
             (3, 0.5, vec![9, 10]),
         ];
-        let run = || {
-            apply(items.clone(), 3, 0.75, |a: &Vec<u32>, b: &Vec<u32>| jaccard(a, b))
-        };
+        let run = || apply(items.clone(), 3, 0.75, |a: &Vec<u32>, b: &Vec<u32>| jaccard(a, b));
         let out = run();
         assert_eq!(out, run());
         assert_eq!(out.len(), 3);
         assert_eq!(out[0], 1, "the top-scoring item is always first");
-        // At lambda 0.75 a near-duplicate still outranks a diverse, weaker item...
         assert_eq!(out[1], 2);
-        // ...but at 0.5 the diversity penalty pushes it behind.
-        let diverse = apply(items.clone(), 3, 0.5, |a: &Vec<u32>, b: &Vec<u32>| jaccard(a, b));
+        let diverse = apply(items, 3, 0.5, |a: &Vec<u32>, b: &Vec<u32>| jaccard(a, b));
         assert_eq!(diverse[1], 3);
     }
 }

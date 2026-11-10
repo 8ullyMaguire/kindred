@@ -43,6 +43,13 @@ embed-model = [
 ]
 
 [dependencies]
+# The estate's candidate-generation arithmetic. Extracted from this crate (K3) and adopted
+# back by deletion: MMR, the capped convex blends and the pool union live there now.
+# The build host needs a sibling symlink at `../polaris-candidates`.
+polaris-candidates = { path = "../polaris-candidates" }
+# The paired bootstrap and its decision rules (K5), moved to the estate crate so two products
+# cannot report two intervals for the same two dumps.
+polaris-eval = { path = "../polaris-eval" }
 axum = { version = "0.8", features = ["macros"] }
 tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "net", "signal", "time"] }
 rusqlite = { version = "0.32", features = ["bundled"] }

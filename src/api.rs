@@ -364,7 +364,7 @@ pub fn tag_payload(state: &AppState, id: u32) -> AppResult<serde_json::Value> {
     let works = works_for_tag(state, id, 50, 0)?;
     let neighbours = state.corpus.neighbours(&[id], 20)?;
     let work_ids: Vec<i64> = works.iter().map(|w| w.lite.id).collect();
-    let summaries = state.corpus.summaries(&work_ids)?;
+    let summaries = engine(state)?.summaries(&work_ids)?;
     let tags_by_work = state.corpus.tags_for_works(&work_ids)?;
     let cards: Vec<WorkCard> = works
         .iter()
@@ -575,7 +575,7 @@ pub fn search_payload(
     let works: Vec<&crate::model::WorkLite> = ids.iter().filter_map(|id| index.work(*id)).collect();
     let page_ids: Vec<i64> = works.iter().map(|w| w.id).collect();
     let tags = state.corpus.tags_for_works(&page_ids)?;
-    let summaries = state.corpus.summaries(&page_ids)?;
+    let summaries = engine(state)?.summaries(&page_ids)?;
     let cards: Vec<WorkCard> = works
         .iter()
         .map(|w| {

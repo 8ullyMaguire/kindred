@@ -171,29 +171,14 @@ pub fn run(
     })
 }
 
-/// Percentile bootstrap over the paired differences. Deterministic (a fixed LCG),
-/// so two runs over the same data print the same interval.
+/// Percentile bootstrap over the paired differences.
+///
+/// The arithmetic now lives in `polaris-eval` (K5) so two products cannot publish two
+/// intervals for the same two dumps. This wrapper is kept because it is the name every call
+/// site and test in this repo already uses, and the delegation is asserted by
+/// `tests/eval_parity_test.rs`, not assumed.
 pub fn bootstrap_ci(deltas: &[f64]) -> (f64, f64) {
-    if deltas.is_empty() {
-        return (0.0, 0.0);
-    }
-    let mut state: u64 = 0x2545_F491_4F6C_DD1D;
-    let mut means: Vec<f64> = Vec::with_capacity(RESAMPLES);
-    for _ in 0..RESAMPLES {
-        let mut sum = 0.0;
-        for _ in 0..deltas.len() {
-            state = state
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            let idx = ((state >> 33) as usize) % deltas.len();
-            sum += deltas[idx];
-        }
-        means.push(sum / deltas.len() as f64);
-    }
-    means.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let lo = means[(0.025 * means.len() as f64) as usize];
-    let hi = means[((0.975 * means.len() as f64) as usize).min(means.len() - 1)];
-    (lo, hi)
+    polaris_eval::paired::bootstrap_ci(deltas)
 }
 
 /// A held-out dump, for the `--dump-users` flag: one line per reader with the seed,

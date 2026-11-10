@@ -193,6 +193,10 @@ pub enum Term {
     Complete(bool),
     Language { name: String },
     Author { name: String },
+    /// A phrase restricted to one FTS column: `title:"the lighthouse"`. The three text
+    /// columns (`title`, `authors`, `summary`) are the indexed ones; a free-text term
+    /// searches all three at once, and this is how a reader says which they meant.
+    TextIn { field: &'static str, phrase: String },
     /// Half-open days window over `updated_days`; either end may be absent.
     Updated { from: Option<i64>, to: Option<i64> },
 }
@@ -209,7 +213,7 @@ pub enum Node {
 impl Node {
     pub fn contains_text(&self) -> bool {
         match self {
-            Node::Term(Term::Text { .. }) => true,
+            Node::Term(Term::Text { .. }) | Node::Term(Term::TextIn { .. }) => true,
             Node::Term(_) => false,
             Node::And(v) | Node::Or(v) => v.iter().any(Node::contains_text),
             Node::Not(inner) => inner.contains_text(),
@@ -379,6 +383,10 @@ fn collect_conjunctive_text(
     match node {
         Node::Term(Term::Text { phrase, prefix }) => {
             positives.push(fts_phrase(phrase, *prefix));
+            true
+        }
+        Node::Term(Term::TextIn { field, phrase }) => {
+            positives.push(format!("{field}:{}", fts_phrase(phrase, false)));
             true
         }
         Node::Term(_) => true,
@@ -715,6 +723,9 @@ impl Parser {
             }
             "language" => Term::Language { name: value.to_string() },
             "author" => Term::Author { name: value.to_string() },
+            "title" => Term::TextIn { field: "title", phrase: value.to_string() },
+            "summary" => Term::TextIn { field: "summary", phrase: value.to_string() },
+            "authors" => Term::TextIn { field: "authors", phrase: value.to_string() },
             "updated" => parse_updated(value)?,
             "crossover" => {
                 return Err("`crossover:` is not available: kindred's mirror does not \
@@ -834,7 +845,7 @@ fn normalise_rating(raw: &str) -> Option<String> {
 /// Every field the language knows, with a value it accepts. One list, used by the parser
 /// and by the search box's "is this a filter or a word" question — a second copy of this
 /// list goes stale, which is the reason suki keeps one too.
-pub const FIELDS: [(&str, &str); 20] = [
+pub const FIELDS: [(&str, &str); 23] = [
     ("tag", "slow burn"),
     ("tag_any", "slow burn"),
     ("fandom", "harry potter"),
@@ -852,6 +863,9 @@ pub const FIELDS: [(&str, &str); 20] = [
     ("complete", "true"),
     ("language", "english"),
     ("author", "somebody"),
+    ("title", "a word in the title"),
+    ("summary", "a word in the summary"),
+    ("authors", "an author name"),
     ("updated", "2024"),
     ("sort", "kudos"),
     ("crossover", "true"),
@@ -891,6 +905,9 @@ pub fn field_hints() -> Vec<(&'static str, &'static str)> {
         ("complete:", "true"),
         ("language:", "english"),
         ("author:", "a name"),
+        ("title:", "a word in the title"),
+        ("summary:", "a word in the summary"),
+        ("authors:", "an author name"),
         ("updated:", "2024 or 2020-01..2021-01"),
     ]
 }
@@ -955,6 +972,7 @@ fn describe_term(t: &Term) -> String {
         Term::Complete(false) => "works in progress".into(),
         Term::Language { name } => format!("language: {name}"),
         Term::Author { name } => format!("author matching {name}"),
+        Term::TextIn { field, phrase } => format!("{field} containing \u{201c}{phrase}\u{201d}"),
         Term::Updated { from, to } => match (from, to) {
             (Some(_), Some(_)) => "updated in that period".into(),
             (Some(_), None) => "updated since".into(),
@@ -1078,6 +1096,19 @@ impl Emit<'_> {
 
     fn term(&mut self, term: &Term, negated: bool) {
         match term {
+            Term::TextIn { field, phrase } => {
+                if self.covered && !negated {
+                    self.push("1");
+                    return;
+                }
+                let expr = format!("{field}:{}", fts_phrase(phrase, false));
+                if negated {
+                    self.push("w.id NOT IN (SELECT rowid FROM fts WHERE fts MATCH ?)");
+                } else {
+                    self.push("w.id IN (SELECT rowid FROM fts WHERE fts MATCH ?)");
+                }
+                self.params.push(expr.into());
+            }
             Term::Text { phrase, prefix } => {
                 if self.covered && !negated {
                     // Covered by the join's MATCH, which is exactly when `fast_match`
@@ -1379,5 +1410,38 @@ mod tests {
         assert!(d.contains("or"), "{d}");
         assert!(d.contains("not warning: major"), "{d}");
         assert!(d.contains("more than 1000 words"), "{d}");
+    }
+
+    #[test]
+    fn a_column_scoped_phrase_joins_the_one_match_expression() {
+        // title:/summary:/authors: are FTS column filters, so in a conjunction they belong in
+        // the same MATCH as free text (that is what keeps bm25 meaningful). Before this, the
+        // only way to search a title was to search every indexed column and hope.
+        let parsed = q(r#"title:"the lighthouse" coffee"#);
+        let sql = to_sql(&parsed);
+        let expr = sql.match_sql.clone().unwrap_or_default();
+        assert!(expr.contains("title:"), "match expression: {expr}");
+        assert!(expr.contains("coffee"), "match expression: {expr}");
+
+        let alone = to_sql(&q(r#"summary:"found family""#));
+        assert!(alone.match_sql.unwrap_or_default().starts_with("summary:"));
+    }
+
+    #[test]
+    fn a_negated_column_phrase_is_a_subquery_not_a_positive_match() {
+        let sql = to_sql(&q(r#"-title:coffee freeform:x"#));
+        assert!(
+            sql.where_sql.contains("NOT IN (SELECT rowid FROM fts"),
+            "{}",
+            sql.where_sql
+        );
+    }
+
+    #[test]
+    fn the_field_hints_offer_the_text_columns() {
+        let hints = field_hints();
+        assert!(hints.iter().any(|(f, _)| f.trim_end_matches(':') == "title"));
+        assert!(hints.iter().any(|(f, _)| f.trim_end_matches(':') == "summary"));
+        assert!(is_field("title") && is_field("summary") && is_field("authors"));
     }
 }

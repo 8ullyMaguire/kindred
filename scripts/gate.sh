@@ -112,6 +112,26 @@ tags_s=$(( $(date +%s) - tags_t0 ))
 [ "$(code "$BASE/api/v1/tags?q=")" = "400" ] && ok "empty tag query is 400" || bad "empty tag query not 400"
 [ "$(code "$BASE/api/v1/fandoms?limit=5")" = "200" ] && ok "fandoms" || bad "fandoms"
 [ "$(code "$BASE/api/v1/search?q=worm")" = "200" ] && ok "search" || bad "search"
+
+# Q1 — a column-scoped phrase must CONSTRAIN the column, not just match it somewhere. Before
+# this, the only way to search a title was to search every indexed column and hope; the arm
+# therefore checks the returned titles, not the hit count.
+curl -s --max-time "$SLOW" "$BASE/api/v1/search?q=title:%22lighthouse%22&n=20" > /tmp/kindred-title.json 2>/dev/null
+python3 - <<'PY' && ok "search: title: constrains the title column" || bad "search: title: does not constrain (or returned nothing)"
+import json
+d = json.load(open("/tmp/kindred-title.json"))
+items = d.get("items") or []
+assert items, "no items"
+bad = [i.get("title","") for i in items if "lighthouse" not in i.get("title","").lower()]
+assert not bad, f"titles without the word: {bad[:3]}"
+PY
+curl -s --max-time "$SLOW" "$BASE/api/v1/search?q=summary:%22smiled%20weakly%22&n=5" > /tmp/kindred-summary.json 2>/dev/null
+python3 - <<'PY' && ok "search: summary: finds text that only exists in the summary" || bad "search: summary: found nothing"
+import json
+d = json.load(open("/tmp/kindred-summary.json"))
+assert (d.get("count") or 0) >= 1, d.get("count")
+PY
+
 wstat=$(code "$BASE/api/v1/works/30788489")
 [ "$wstat" = "200" ] && ok "work" || bad "work -> $wstat"
 [ "$(code "$BASE/api/v1/works/1")" = "404" ] && ok "missing work is 404" || bad "missing work not 404"

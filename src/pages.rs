@@ -153,7 +153,7 @@ async fn home(State(state): State<SharedState>) -> Response {
         // One bulk read for whichever works the page will show.
         let ids: Vec<i64> = chosen.iter().map(|(id, _)| *id).collect();
         let tags = s.corpus.tags_for_works(&ids)?;
-        let summaries = s.corpus.summaries(&ids)?;
+        let summaries = engine(s)?.summaries(&ids)?;
         let mut cards: Vec<serde_json::Value> = Vec::new();
         for (id, why) in &chosen {
             let Some(w) = index.work(*id) else { continue };

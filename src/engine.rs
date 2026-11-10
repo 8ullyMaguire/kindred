@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -240,6 +240,19 @@ impl Engine {
         // "a theme existed": a lean that touched nothing has not been applied, and saying so is
         // the difference between a measurement and a decoration.
         let mut embed_hits: usize = 0usize;
+        // Both leans are validated ONCE here, at the boundary, because `convex_unchecked` in
+        // the loop is documented to require exactly that. Config parsing already refuses an
+        // out-of-cap value at startup; this is the second boundary (a per-request override).
+        for (name, lambda, cap) in [
+            ("prior", req.gravity, polaris_candidates::MAX_LAMBDA),
+            ("embed", req.embed, crate::embed::MAX_EMBED),
+        ] {
+            if let Some(l) = lambda {
+                if let Err(e) = polaris_candidates::blend::check(l, cap) {
+                    tracing::warn!(knob = name, why = %e, "ignoring an out-of-cap blend");
+                }
+            }
+        }
         let mut ranked: Vec<(
             usize,
             f64,
@@ -283,7 +296,7 @@ impl Engine {
                         // profile's size, its weight and its effect in one JSON object. The
                         // arithmetic still happens; only the receipt is withheld.
                         let _ = taste;
-                        score = (1.0 - g) * score + g * taste;
+                        score = polaris_candidates::blend::convex_unchecked(score, taste, g);
                     }
                 }
             }
@@ -303,7 +316,7 @@ impl Engine {
                             weight: w,
                             contribution: sim * w,
                         });
-                        score = (1.0 - w) * score + w * sim;
+                        score = polaris_candidates::blend::convex_unchecked(score, sim, w);
                     }
                 }
             }
@@ -421,7 +434,7 @@ impl Engine {
         let seed_card = card_from(
             &seed_work,
             seed_tags,
-            self.corpus.work(seed)?.and_then(|w| w.summary),
+            self.summary(seed)?,
         );
 
         // The prior is applied, never announced (owner's rule, 2026-11-09): no response field,
@@ -659,30 +672,32 @@ impl Engine {
             degraded.push("collab".into());
         }
 
-        // Union preserves priority: explicit tag overlap, then co-bookmarks, then
-        // the neighbours' pool. Deduplicated by work id before any scoring.
-        let mut order: Vec<WorkId> = Vec::new();
-        let mut seen: HashSet<WorkId> = HashSet::new();
-        for (id, _) in tag_pool.iter().chain(collab.iter()).chain(neighbour_pool.iter()) {
-            if *id != seed && seen.insert(*id) {
-                order.push(*id);
-            }
-        }
-        order.truncate(pool_cap);
-
-        // Which source proposed each candidate, as a bitmask over the FULL lists rather
-        // than the truncated order: a work cut by `pool_cap` is still evidence about what
-        // the sources reach, and `eval --pool-recall` is the only consumer.
-        let mut sources: HashMap<WorkId, u8> = HashMap::new();
-        for (id, _) in tag_pool.iter() {
-            *sources.entry(*id).or_insert(0) |= crate::pool_cache::SRC_TAG;
-        }
-        for (id, _) in collab.iter() {
-            *sources.entry(*id).or_insert(0) |= crate::pool_cache::SRC_COLLAB;
-        }
-        for (id, _) in neighbour_pool.iter() {
-            *sources.entry(*id).or_insert(0) |= crate::pool_cache::SRC_NEIGHBOUR;
-        }
+        // The union, its per-source budgets and the provenance masks all live in
+        // `polaris-candidates::compose` (K3). Three `chain()` calls is where every site gets
+        // the per-source accounting wrong — a duplicate that spends another source's
+        // allowance, a budget nobody declares, a candidate whose origin is unknowable — and
+        // the bitmask is what `eval --pool-recall` reads to say what a source is worth.
+        //
+        // The budgets mirror the query limits above exactly, so this is a refactor: the lists
+        // arrive already truncated to the same numbers.
+        // Budgets are the query limits, unclamped: a cheap surface (three works on a card,
+        // cap 200) declares the same collab allowance as a full page and the cap truncates.
+        // Clamping them here was the first version, and it turned a working surface into a
+        // 500 because the crate refused a budget larger than the cap.
+        let budget = polaris_candidates::Budget::new()
+            .declare(polaris_candidates::Source::Tags, pool_cap.max(1))
+            .and_then(|b| b.declare(polaris_candidates::Source::Collab, 400))
+            .and_then(|b| b.declare(polaris_candidates::Source::Neighbours, neighbour_limit.max(1)))
+            .map_err(|e| AppError::BadRequest(format!("pool budget: {e}")))?;
+        let lists = [
+            (polaris_candidates::Source::Tags, tag_pool.clone()),
+            (polaris_candidates::Source::Collab, collab.clone()),
+            (polaris_candidates::Source::Neighbours, neighbour_pool.clone()),
+        ];
+        let composed = polaris_candidates::compose(seed, &lists, &budget, pool_cap)
+            .map_err(|e| AppError::BadRequest(format!("pool composition: {e}")))?;
+        let order: Vec<WorkId> = composed.ids();
+        let sources: HashMap<WorkId, u8> = composed.order.iter().copied().collect();
 
         let collab_counts: HashMap<WorkId, u32> = collab.iter().copied().collect();
         let votes: HashMap<TagId, u32> = neighbour_votes_all.iter().copied().collect();
@@ -765,8 +780,54 @@ impl Engine {
             return Ok(None);
         };
         let tags = self.corpus.tags_for_work(id)?;
-        let summary = self.corpus.work(id)?.and_then(|w| w.summary);
+        let summary = self.summary(id)?;
         Ok(Some(card_from(work, tags, summary)))
+    }
+
+    /// One work's summary, from the SEARCH SNAPSHOT first.
+    ///
+    /// The snapshot carries `works.summary` for 113,165 of 116,433 works, and reading it is an
+    /// indexed lookup in a 583 MB file. Reading the same field from the 1.9 GB mirror is a
+    /// scattered page read whose pages do not survive in a cache shared with fifteen other
+    /// services — measured on this host at 58–166 s for a cold work page, which is the page
+    /// every recommendation links to. The mirror stays as the fallback so a stale snapshot
+    /// costs time rather than changing the answer.
+    pub fn summary(&self, id: WorkId) -> AppResult<Option<String>> {
+        if let Some(g) = self.graph.as_ref() {
+            match g.summaries(&[id]) {
+                Ok(map) => {
+                    if let Some(found) = map.get(&id) {
+                        return Ok(found.clone());
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(why = %e, "snapshot summary failed; reading the mirror");
+                }
+            }
+        }
+        Ok(self.corpus.work(id)?.and_then(|w| w.summary))
+    }
+
+    /// Summaries for many works, same preference order as [`Engine::summary`].
+    pub fn summaries(&self, ids: &[WorkId]) -> AppResult<HashMap<WorkId, Option<String>>> {
+        if let Some(g) = self.graph.as_ref() {
+            match g.summaries(ids) {
+                Ok(map) if map.len() >= ids.len() => return Ok(map),
+                Ok(map) => {
+                    // A partial snapshot answer is merged with the mirror rather than
+                    // reported as complete: a missing row is an absence, not an empty summary.
+                    let mut out = map;
+                    for (k, v) in self.corpus.summaries(ids)? {
+                        out.entry(k).or_insert(v);
+                    }
+                    return Ok(out);
+                }
+                Err(e) => {
+                    tracing::warn!(why = %e, "snapshot summaries failed; reading the mirror");
+                }
+            }
+        }
+        self.corpus.summaries(ids)
     }
 }
 

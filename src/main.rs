@@ -43,6 +43,9 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
         "--embed",
         "--compare",
         "--pool",
+        "--parity",
+        "--out",
+        "--n",
     ];
     // Flags that take NO value. They must be stripped here too, or `Config` refuses them
     // before the measurement ever runs.
@@ -147,6 +150,48 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
         } else {
             println!("NO VERDICT: the interval straddles zero — this sample cannot tell A from B");
         }
+        return Ok(0);
+    }
+
+    // K3's acceptance instrument: the top-10 for a fixed seed list, offline, so two builds can
+    // be compared without the HTTP layer, the rate limiter, or a running server. It exists
+    // because a crate extraction is only a refactor if the ranking does not move, and "the tests
+    // pass" cannot see that — a re-ordered tie is invisible to every unit test in this repo.
+    if let Some(path) = flag_value(args, "--parity") {
+        let out_path = flag_value(args, "--out").unwrap_or_else(|| "parity.txt".to_string());
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| anyhow::anyhow!("cannot read {path}: {e}"))?;
+        let gravity: f64 = flag_value(args, "--gravity")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(cfg.gravity);
+        let embed: f64 = flag_value(args, "--embed")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(cfg.embed_weight);
+        let n: usize = flag_value(args, "--n")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(10);
+        let mut lines = String::new();
+        let mut done = 0usize;
+        let mut missing = 0usize;
+        for raw in text.lines() {
+            let Ok(id) = raw.trim().parse::<i64>() else { continue };
+            let req = kindred_rs::engine::RecReq::new(n, cfg.pool_cap as usize, cfg.tune.clone())
+                .with_gravity(Some(gravity))
+                .with_embed(Some(embed));
+            match engine.recommend(id, &req) {
+                Ok(rec) => {
+                    let ids: Vec<String> = rec.items.iter().map(|i| i.card.id.to_string()).collect();
+                    lines.push_str(&format!("{id}\t{}\n", ids.join(",")));
+                    done += 1;
+                }
+                Err(_) => {
+                    lines.push_str(&format!("{id}\tMISSING\n"));
+                    missing += 1;
+                }
+            }
+        }
+        std::fs::write(&out_path, lines)?;
+        println!("parity: wrote {out_path} for {done} seeds ({missing} missing)");
         return Ok(0);
     }
 
