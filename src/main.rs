@@ -42,12 +42,20 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
         "--gravity",
         "--embed",
         "--compare",
+        "--pool",
     ];
+    // Flags that take NO value. They must be stripped here too, or `Config` refuses them
+    // before the measurement ever runs.
+    const EVAL_BOOL_FLAGS: &[&str] = &["--pool-recall"];
     let mut server_args: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
         if i == 0 || repo_cmd(a) {
+            i += 1;
+            continue;
+        }
+        if EVAL_BOOL_FLAGS.contains(&a.as_str()) {
             i += 1;
             continue;
         }
@@ -139,6 +147,62 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
         } else {
             println!("NO VERDICT: the interval straddles zero — this sample cannot tell A from B");
         }
+        return Ok(0);
+    }
+
+    // K1: the pool's ceiling, measured. This runs before the arm comparison because it is
+    // not a comparison: it asks whether the right work was ever a candidate, which no
+    // weight can change. The cap is the one the SITE serves (`cfg.pool_cap`, 1200 by
+    // default), not `engine.cfg_pool_cap()` — that constant is 800 and is what `eval`'s
+    // arms use, so the two measurements have been quietly answering about different pools.
+    if args.iter().any(|a| a == "--pool-recall") {
+        let readers: usize = flag_value(args, "--readers")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(200);
+        let cap: usize = flag_value(args, "--pool")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(cfg.pool_cap as usize);
+        let report = kindred_rs::eval::pool_recall(&engine, readers, cap)?;
+        let pct = |n: usize| {
+            if report.pairs == 0 {
+                0.0
+            } else {
+                n as f64 / report.pairs as f64
+            }
+        };
+        println!(
+            "pool recall: {} readers, {} held-out pairs, pool cap {}",
+            report.readers, report.pairs, cap
+        );
+        println!(
+            "  in the pool: {:.4}  95% CI [{:+.4}, {:+.4}]  ({}/{})",
+            report.recall, report.ci_lo, report.ci_hi, report.in_pool, report.pairs
+        );
+        println!(
+            "  any source:  tag {:.4}  collab {:.4}  neighbour {:.4}",
+            pct(report.any[0]),
+            pct(report.any[1]),
+            pct(report.any[2])
+        );
+        println!(
+            "  ONLY source: tag {:.4}  collab {:.4}  neighbour {:.4}   <- lost if dropped",
+            pct(report.only[0]),
+            pct(report.only[1]),
+            pct(report.only[2])
+        );
+        println!(
+            "  ceiling on recall@10: {:.4}; unreachable: {:.4}",
+            report.recall,
+            1.0 - report.recall
+        );
+        println!(
+            "  mean pool size {:.0}; the {} sampled seeds reach {} distinct works ({:.1}% of {})",
+            report.pool_size,
+            report.readers,
+            report.reached,
+            100.0 * report.reached as f64 / report.corpus.max(1) as f64,
+            report.corpus
+        );
         return Ok(0);
     }
 

@@ -542,6 +542,29 @@ impl Engine {
         800
     }
 
+    /// The candidate pool for a seed, as `(work id, source bitmask)`.
+    ///
+    /// This exists so the pool's **ceiling** can be measured. `recall@k` is computed from
+    /// `recommend()`, whose answer is already the result of a pool it does not expose, so
+    /// nothing in the system could answer "was the right work even a candidate?".
+    /// `eval --pool-recall` asks exactly that, per held-out bookmark.
+    ///
+    /// No cache: the caller is a measurement loop, and a cached pool would report the
+    /// composition of whichever seed happened to share the cache key.
+    pub fn pool_members(&self, seed: WorkId, pool_cap: usize) -> AppResult<Vec<(WorkId, u8)>> {
+        let seed_tags = self.corpus.tags_for_work(seed)?;
+        let seed_ids: Vec<TagId> = seed_tags.iter().map(|t| t.id).collect();
+        let mut rarest: Vec<TagId> = seed_ids.clone();
+        rarest.retain(|t| self.index.df(*t) >= 2);
+        rarest.sort_by_key(|t| (self.index.df(*t), *t));
+        rarest.truncate(12);
+        if rarest.is_empty() {
+            rarest = seed_ids.clone();
+        }
+        let data = self.pool_for(seed, &seed_ids, &rarest, pool_cap)?;
+        Ok(data.rows.iter().map(|r| (r.id, r.source)).collect())
+    }
+
     /// Build the candidate pool and its raw, unweighted signal values.
     ///
     /// Everything expensive happens here and nothing weight-dependent does: the
@@ -647,6 +670,20 @@ impl Engine {
         }
         order.truncate(pool_cap);
 
+        // Which source proposed each candidate, as a bitmask over the FULL lists rather
+        // than the truncated order: a work cut by `pool_cap` is still evidence about what
+        // the sources reach, and `eval --pool-recall` is the only consumer.
+        let mut sources: HashMap<WorkId, u8> = HashMap::new();
+        for (id, _) in tag_pool.iter() {
+            *sources.entry(*id).or_insert(0) |= crate::pool_cache::SRC_TAG;
+        }
+        for (id, _) in collab.iter() {
+            *sources.entry(*id).or_insert(0) |= crate::pool_cache::SRC_COLLAB;
+        }
+        for (id, _) in neighbour_pool.iter() {
+            *sources.entry(*id).or_insert(0) |= crate::pool_cache::SRC_NEIGHBOUR;
+        }
+
         let collab_counts: HashMap<WorkId, u32> = collab.iter().copied().collect();
         let votes: HashMap<TagId, u32> = neighbour_votes_all.iter().copied().collect();
 
@@ -710,6 +747,7 @@ impl Engine {
                 id: w.id,
                 tags: tags.iter().map(|t| *t as i64).collect(),
                 raws,
+                source: sources.get(&w.id).copied().unwrap_or(0),
             });
         }
 

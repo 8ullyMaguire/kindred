@@ -207,3 +207,116 @@ pub fn dump_line(user: i64, seed: WorkId, held: usize, a: f64, b: f64) -> String
 pub fn describe(work: Option<&WorkLite>) -> String {
     work.map(|w| w.title.clone()).unwrap_or_else(|| "-".into())
 }
+
+/// What fraction of a reader's held-out bookmarks was even a CANDIDATE.
+///
+/// This is the ceiling on every ranking number the site reports: a recommendation
+/// surface cannot return work 4 if work 4 was never in the pool. It is measured by
+/// building the real pool (`Engine::pool_members`) for each reader's seed and asking
+/// membership — not by re-scoring, so the answer is independent of every weight.
+///
+/// The per-source columns are "any" (the work was reachable this way, possibly among
+/// several) and "only" (dropping this source would lose it). "Only" is the column a
+/// pool change has to be argued against.
+#[derive(Debug, Clone, Default)]
+pub struct PoolRecall {
+    pub readers: usize,
+    pub pairs: usize,
+    pub in_pool: usize,
+    pub recall: f64,
+    pub ci_lo: f64,
+    pub ci_hi: f64,
+    /// Any-attribution counts, in the order tag / collab / neighbour.
+    pub any: [usize; 3],
+    /// Exclusive counts: the target was in the pool through this source and no other.
+    pub only: [usize; 3],
+    /// Distinct works the sampled pools reach, and the corpus they are drawn from.
+    pub reached: usize,
+    pub corpus: usize,
+    /// Mean pool size of the sampled seeds, so the denominator is stated.
+    pub pool_size: f64,
+}
+
+const SRC_BITS: [u8; 3] = [
+    crate::pool_cache::SRC_TAG,
+    crate::pool_cache::SRC_COLLAB,
+    crate::pool_cache::SRC_NEIGHBOUR,
+];
+
+/// Build a pool per reader and ask, for every held-out work, whether it was in it.
+///
+/// Cost is one pool build per reader (11 s cold / 0.3 s warm on the reference host at
+/// cap 1,200), so `max_readers` is a wall-clock knob, not a statistical one: the
+/// interval is reported either way and the floor is [`MIN_READERS`].
+pub fn pool_recall(engine: &Engine, max_readers: usize, pool_cap: usize) -> AppResult<PoolRecall> {
+    let lists = engine.corpus.reader_lists(3, max_readers)?;
+    let mut out = PoolRecall {
+        corpus: engine.index.total_works as usize,
+        ..Default::default()
+    };
+    let mut per_reader: Vec<f64> = Vec::new();
+    let mut reached: HashSet<WorkId> = HashSet::new();
+    let mut pool_sizes: Vec<usize> = Vec::new();
+
+    for (_user, works) in &lists {
+        let Some(seed) = seed_for(works, &engine.index) else {
+            continue;
+        };
+        let held: Vec<WorkId> = works.iter().copied().filter(|w| *w != seed).collect();
+        if held.len() < 2 {
+            continue;
+        }
+        let Ok(members) = engine.pool_members(seed, pool_cap) else {
+            continue;
+        };
+        pool_sizes.push(members.len());
+        for (id, _) in &members {
+            reached.insert(*id);
+        }
+        let by_id: std::collections::HashMap<WorkId, u8> = members.into_iter().collect();
+        let mut hits = 0usize;
+        for target in &held {
+            out.pairs += 1;
+            match by_id.get(target) {
+                Some(bits) => {
+                    hits += 1;
+                    out.in_pool += 1;
+                    for (i, bit) in SRC_BITS.iter().enumerate() {
+                        if bits & bit != 0 {
+                            out.any[i] += 1;
+                        }
+                    }
+                    if bits.count_ones() == 1 {
+                        for (i, bit) in SRC_BITS.iter().enumerate() {
+                            if bits & bit != 0 {
+                                out.only[i] += 1;
+                            }
+                        }
+                    }
+                }
+                None => {
+                    // Not a candidate at all, by any path. This is the number the
+                    // pool discussion is about.
+                }
+            }
+        }
+        out.readers += 1;
+        per_reader.push(hits as f64 / held.len() as f64);
+    }
+
+    out.reached = reached.len();
+    out.pool_size = if pool_sizes.is_empty() {
+        0.0
+    } else {
+        pool_sizes.iter().sum::<usize>() as f64 / pool_sizes.len() as f64
+    };
+    out.recall = if out.pairs == 0 {
+        0.0
+    } else {
+        out.in_pool as f64 / out.pairs as f64
+    };
+    let (lo, hi) = bootstrap_ci(&per_reader);
+    out.ci_lo = lo;
+    out.ci_hi = hi;
+    Ok(out)
+}

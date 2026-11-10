@@ -18,12 +18,22 @@ use std::sync::{Arc, Mutex};
 
 use crate::model::WorkId;
 
-/// One candidate: its id, its tag set (for MMR), and its raw signal values.
+/// Which pool source produced a candidate. A bitmask rather than first-attribution,
+/// because a work is usually reachable several ways and the question that matters is
+/// "what would we lose if this source went away" — which is answerable only if overlap
+/// is visible. Measured by `eval --pool-recall`; nothing on the request path reads it.
+pub const SRC_TAG: u8 = 1;
+pub const SRC_COLLAB: u8 = 2;
+pub const SRC_NEIGHBOUR: u8 = 4;
+
+/// One candidate: its id, its tag set (for MMR), its raw signal values, and the
+/// bitmask of the sources that proposed it.
 #[derive(Debug, Clone)]
 pub struct PoolRow {
     pub id: WorkId,
     pub tags: Vec<i64>,
     pub raws: std::collections::BTreeMap<String, f64>,
+    pub source: u8,
 }
 
 #[derive(Debug, Clone)]
