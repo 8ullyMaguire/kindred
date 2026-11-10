@@ -35,6 +35,11 @@ pub struct Report {
     pub k: usize,
     pub algo_a: String,
     pub algo_b: String,
+    /// The pool source masks the two arms ran with. Two arms that differ only by mask have the
+    /// SAME algo name, so without this a report reads "full vs full" and the number is
+    /// unattributable — which is exactly how the first R4 run printed.
+    pub sources_a: u8,
+    pub sources_b: u8,
     pub recall_a: f64,
     pub recall_b: f64,
     pub diff: f64,
@@ -51,12 +56,36 @@ impl Report {
     }
 }
 
-fn arm_for(algo: &str, k: usize, pool: usize) -> RecReq {
-    RecReq::new(k, pool, "full".to_string()).with_algo(if algo.is_empty() || algo == "full" {
-        None
-    } else {
-        Some(algo.to_string())
-    })
+/// A pool source mask as a word. Two arms differing only by mask share an algo name, so the
+/// report has to name the mask or it prints "full beats full".
+fn mask_label(mask: u8) -> String {
+    if mask & crate::pool_cache::SRC_ALL == crate::pool_cache::SRC_ALL {
+        return "all".to_string();
+    }
+    if mask == 0 {
+        return "none".to_string();
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    if mask & crate::pool_cache::SRC_TAG != 0 {
+        parts.push("tags");
+    }
+    if mask & crate::pool_cache::SRC_COLLAB != 0 {
+        parts.push("collab");
+    }
+    if mask & crate::pool_cache::SRC_NEIGHBOUR != 0 {
+        parts.push("neighbours");
+    }
+    parts.join("+")
+}
+
+fn arm_for(algo: &str, k: usize, pool: usize, sources: u8) -> RecReq {
+    RecReq::new(k, pool, "full".to_string())
+        .with_algo(if algo.is_empty() || algo == "full" {
+            None
+        } else {
+            Some(algo.to_string())
+        })
+        .with_sources(sources)
 }
 
 /// Share of the reader's held-out works that the algorithm returned in the top k.
@@ -95,10 +124,14 @@ pub fn run(
     max_readers: usize,
     k: usize,
     min_readers: usize,
+    sources_a: u8,
+    sources_b: u8,
 ) -> AppResult<Report> {
     let lists = engine.corpus.reader_lists(3, max_readers)?;
-    let req_a = arm_for(algo_a, k, engine.cfg_pool_cap());
-    let req_b = arm_for(algo_b, k, engine.cfg_pool_cap());
+    let req_a = arm_for(algo_a, k, engine.cfg_pool_cap(), sources_a);
+    // A source mask is a POOL change, not a weighting one: the two arms may therefore also
+    // differ only by mask, which is what row R4 measures (`docs/ROADMAP.md`).
+    let req_b = arm_for(algo_b, k, engine.cfg_pool_cap(), sources_b);
 
     let mut deltas: Vec<f64> = Vec::new();
     let mut sum_a = 0.0;
@@ -128,6 +161,10 @@ pub fn run(
     let diff = recall_a - recall_b;
     let (lo, hi) = bootstrap_ci(&deltas);
 
+    // Named BEFORE the verdict, because both arms are commonly called "full" and an empty
+    // name printed "VERDICT: PROMOTE —  beats :" on the first R4 run.
+    let name_a = if algo_a.is_empty() { "full" } else { algo_a };
+    let name_b = if algo_b.is_empty() { "full" } else { algo_b };
     let (verdict, why) = if n < min_readers {
         (
             "no-verdict",
@@ -147,16 +184,30 @@ pub fn run(
     } else if diff > 0.0 {
         (
             "promote",
-            format!("{algo_a} beats {algo_b}: [{lo:+.4}, {hi:+.4}] excludes zero."),
+            format!(
+                "A ({}, pool {}) beats B ({}, pool {}): [{lo:+.4}, {hi:+.4}] excludes zero.",
+                name_a,
+                mask_label(sources_a),
+                name_b,
+                mask_label(sources_b)
+            ),
         )
     } else {
         (
             "reject",
-            format!("{algo_a} loses to {algo_b}: [{lo:+.4}, {hi:+.4}] excludes zero."),
+            format!(
+                "A ({}, pool {}) loses to B ({}, pool {}): [{lo:+.4}, {hi:+.4}] excludes zero.",
+                name_a,
+                mask_label(sources_a),
+                name_b,
+                mask_label(sources_b)
+            ),
         )
     };
 
     Ok(Report {
+        sources_a,
+        sources_b,
         readers: n,
         k,
         algo_a: if algo_a.is_empty() { "full".into() } else { algo_a.into() },
@@ -251,7 +302,7 @@ pub fn pool_recall(engine: &Engine, max_readers: usize, pool_cap: usize) -> AppR
         if held.len() < 2 {
             continue;
         }
-        let Ok(members) = engine.pool_members(seed, pool_cap) else {
+        let Ok(members) = engine.pool_members(seed, pool_cap, crate::pool_cache::SRC_ALL) else {
             continue;
         };
         pool_sizes.push(members.len());

@@ -25,6 +25,8 @@ use crate::model::WorkId;
 pub const SRC_TAG: u8 = 1;
 pub const SRC_COLLAB: u8 = 2;
 pub const SRC_NEIGHBOUR: u8 = 4;
+/// Every source. A request that does not restrict its pool uses this.
+pub const SRC_ALL: u8 = SRC_TAG | SRC_COLLAB | SRC_NEIGHBOUR;
 
 /// One candidate: its id, its tag set (for MMR), its raw signal values, and the
 /// bitmask of the sources that proposed it.

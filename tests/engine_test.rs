@@ -247,3 +247,52 @@ fn the_prior_moves_the_order() {
         assert!(!raw.contains(w), "the response names {w:?}: {raw}");
     }
 }
+
+#[test]
+fn a_source_mask_restricts_the_pool_and_says_so_by_omission() {
+    // Row R4 in docs/ROADMAP.md: the work page pays for a 1,200-candidate union to fill a
+    // ten-item strip. Restricting the pool is a QUALITY decision, so the mechanism has to be
+    // exact: a source that was not asked for must not contribute a candidate, and the SECOND
+    // request must not be answered from the first one's cached pool.
+    use kindred_rs::pool_cache::{SRC_ALL, SRC_TAG};
+    let (engine, cfg) = setup("mask");
+    let cap = cfg.pool_cap as usize;
+
+    let tags_only = engine
+        .recommend(1, &RecReq::new(10, cap, cfg.tune.clone()).with_sources(SRC_TAG))
+        .expect("a tags-only pool must still answer");
+    assert!(!tags_only.items.is_empty(), "tags alone produced nothing to rank");
+    assert_eq!(tags_only.meta.pool.neighbour_candidates, 0, "a tags-only pool fetched neighbours");
+    assert_eq!(tags_only.meta.pool.collab_candidates, 0, "a tags-only pool fetched collab");
+    assert!(tags_only.meta.pool.tag_candidates > 0, "a tags-only pool fetched no tags");
+
+    // Same seed, same cap, different mask, immediately after. If the mask were not part of the
+    // pool cache key this would be served the entry above and still report zeros.
+    let all = engine
+        .recommend(1, &RecReq::new(10, cap, cfg.tune.clone()).with_sources(SRC_ALL))
+        .expect("the full pool must still answer");
+    assert!(
+        all.meta.pool.neighbour_candidates > 0 || all.meta.pool.collab_candidates > 0,
+        "the full pool reported the tags-only pool's composition ({} tag / {} neighbour / {} collab): \
+         the cache key ignores the mask",
+        all.meta.pool.tag_candidates,
+        all.meta.pool.neighbour_candidates,
+        all.meta.pool.collab_candidates
+    );
+
+    // Provenance, from the instrument's own view.
+    let members_tags: std::collections::HashMap<i64, u8> =
+        engine.pool_members(1, cap, SRC_TAG).expect("pool").into_iter().collect();
+    assert!(
+        members_tags.values().all(|m| m & SRC_TAG != 0),
+        "a tags-only pool reported a candidate with no tag provenance"
+    );
+    assert!(
+        members_tags.len() >= tags_only.items.len(),
+        "the pool cannot fill the page it just filled"
+    );
+
+    // A request that excludes every source has no pool to build, and says so instead of
+    // answering with an empty list that reads like "nothing is similar".
+    assert!(engine.recommend(1, &RecReq::new(10, cap, cfg.tune.clone()).with_sources(0)).is_err());
+}

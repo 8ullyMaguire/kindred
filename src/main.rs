@@ -46,6 +46,7 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
         "--parity",
         "--out",
         "--n",
+        "--sources",
     ];
     // Flags that take NO value. They must be stripped here too, or `Config` refuses them
     // before the measurement ever runs.
@@ -283,7 +284,43 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
         .unwrap_or(kindred_rs::eval::MIN_READERS);
     let dump = flag_value(args, "--dump-users");
 
-    let report = kindred_rs::eval::run(&engine, &algo, &against, max_readers, k, min_readers)?;
+    let sources_b = match flag_value(args, "--sources").as_deref() {
+        None => kindred_rs::pool_cache::SRC_ALL,
+        Some(spec) => {
+            let mut mask = 0u8;
+            for part in spec.split(',') {
+                match part.trim() {
+                    "tags" | "tag" => mask |= kindred_rs::pool_cache::SRC_TAG,
+                    "collab" => mask |= kindred_rs::pool_cache::SRC_COLLAB,
+                    "neighbours" | "neighbors" | "neighbour" => {
+                        mask |= kindred_rs::pool_cache::SRC_NEIGHBOUR
+                    }
+                    "all" => mask |= kindred_rs::pool_cache::SRC_ALL,
+                    other => {
+                        return Err(anyhow::anyhow!(
+                            "--sources: {other} is not a pool source (tags, collab, neighbours, all)"
+                        ))
+                    }
+                }
+            }
+            if mask == 0 {
+                return Err(anyhow::anyhow!(
+                    "--sources: empty mask, so arm B has no candidates"
+                ));
+            }
+            mask
+        }
+    };
+    let report = kindred_rs::eval::run(
+        &engine,
+        &algo,
+        &against,
+        max_readers,
+        k,
+        min_readers,
+        kindred_rs::pool_cache::SRC_ALL,
+        sources_b,
+    )?;
 
     // A dump is a deliverable in its own right: the caller asked for per-reader recalls to feed
     // a second arm, and this run's own A/B verdict is beside the point. It used to exit 1 anyway
@@ -363,9 +400,11 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
     }
 
     println!(
-        "eval: {} vs {} over {} paired readers at k={}\n  recall@{} {} {:.4} / {} {:.4}\n  difference {:+.4}  95% CI [{:+.4}, {:+.4}]\n  VERDICT: {} — {}",
+        "eval: {} [pool: {}] vs {} [pool: {}] over {} paired readers at k={}\n  recall@{} {} {:.4} / {} {:.4}\n  difference {:+.4}  95% CI [{:+.4}, {:+.4}]\n  VERDICT: {} — {}",
         report.algo_a,
+        mask_label(report.sources_a),
         report.algo_b,
+        mask_label(report.sources_b),
         report.readers,
         report.k,
         report.k,
@@ -384,6 +423,27 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
     // only when the interval excludes zero and the sample clears the floor. A refusal is a
     // result, so it must be visible to a script rather than left in the text.
     Ok(if wrote_dump || report.is_verdict() { 0 } else { 1 })
+}
+
+/// A pool source mask as a word, for a report that must name what it measured.
+fn mask_label(mask: u8) -> String {
+    if mask & kindred_rs::pool_cache::SRC_ALL == kindred_rs::pool_cache::SRC_ALL {
+        return "all".to_string();
+    }
+    if mask == 0 {
+        return "none".to_string();
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    if mask & kindred_rs::pool_cache::SRC_TAG != 0 {
+        parts.push("tags");
+    }
+    if mask & kindred_rs::pool_cache::SRC_COLLAB != 0 {
+        parts.push("collab");
+    }
+    if mask & kindred_rs::pool_cache::SRC_NEIGHBOUR != 0 {
+        parts.push("neighbours");
+    }
+    parts.join("+")
 }
 
 fn main() -> anyhow::Result<()> {

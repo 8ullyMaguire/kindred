@@ -45,6 +45,14 @@ pub struct RecReq {
     /// How hard this request leans on the embedding cosine. `None` means "not a ranking
     /// surface"; `Some(0.0)` means "this surface must not lean" and says so in the meta.
     pub embed: Option<f64>,
+    /// Which pool sources this request may use, as a `pool_cache::SRC_*` mask.
+    ///
+    /// The full union (tags + collab + neighbours) is the right pool for an exploration
+    /// surface and an expensive one for a page that shows ten works. Restricting it is a
+    /// QUALITY decision, not a performance one, which is why it is a request field with a
+    /// default of "all three" rather than a config default nobody measured: `docs/ROADMAP.md`
+    /// row R4 carries the pre-registered bound, and `eval --sources` is how it is judged.
+    pub sources: u8,
 }
 
 impl RecReq {
@@ -56,9 +64,18 @@ impl RecReq {
             algo: None,
             overrides: Default::default(),
             gravity: None,
+            sources: crate::pool_cache::SRC_ALL,
             floors: Vec::new(),
             embed: None,
         }
+    }
+
+    /// Restrict the pool to a source mask. `SRC_ALL` is the default everywhere, and the mask
+    /// is part of the pool cache key, so two requests that differ only by mask cannot share
+    /// an entry.
+    pub fn with_sources(mut self, mask: u8) -> Self {
+        self.sources = mask & crate::pool_cache::SRC_ALL;
+        self
     }
 
     pub fn with_embed(mut self, embed: Option<f64>) -> Self {
@@ -195,12 +212,15 @@ impl Engine {
         }
 
         let pool_cap = req.pool.max(req.n).min(5000);
+        // The mask is part of the key. Without it a tags-only pool built for a page strip
+        // answers a full-surface request from cache and the next reader silently gets a
+        // different pool depending on who asked first.
         let pool_key = crate::pool_cache::key(
             seed,
             pool_cap,
             self.index.total_works as usize,
             self.index.corpus_max_id,
-        );
+        ) ^ (req.sources as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         // A pool costs several corpus queries over up to 1,600 works; ranking it is
         // arithmetic. Cache the pool, never the ranking: that is what makes the
         // second algorithm on the same seed cheap, and what lets two algorithms be
@@ -214,7 +234,7 @@ impl Engine {
                 }
                 None => {
                     cache_hit = false;
-                    let built = std::sync::Arc::new(self.pool_for(seed, &seed_ids, &rarest, pool_cap)?);
+                    let built = std::sync::Arc::new(self.pool_for(seed, &seed_ids, &rarest, pool_cap, req.sources)?);
                     if let Some(c) = self.cache.as_ref() {
                         c.put(pool_key, std::sync::Arc::clone(&built));
                     }
@@ -564,7 +584,7 @@ impl Engine {
     ///
     /// No cache: the caller is a measurement loop, and a cached pool would report the
     /// composition of whichever seed happened to share the cache key.
-    pub fn pool_members(&self, seed: WorkId, pool_cap: usize) -> AppResult<Vec<(WorkId, u8)>> {
+    pub fn pool_members(&self, seed: WorkId, pool_cap: usize, sources: u8) -> AppResult<Vec<(WorkId, u8)>> {
         let seed_tags = self.corpus.tags_for_work(seed)?;
         let seed_ids: Vec<TagId> = seed_tags.iter().map(|t| t.id).collect();
         let mut rarest: Vec<TagId> = seed_ids.clone();
@@ -574,7 +594,7 @@ impl Engine {
         if rarest.is_empty() {
             rarest = seed_ids.clone();
         }
-        let data = self.pool_for(seed, &seed_ids, &rarest, pool_cap)?;
+        let data = self.pool_for(seed, &seed_ids, &rarest, pool_cap, sources)?;
         Ok(data.rows.iter().map(|r| (r.id, r.source)).collect())
     }
 
@@ -591,13 +611,27 @@ impl Engine {
         seed_ids: &[TagId],
         rarest: &[TagId],
         pool_cap: usize,
+        sources: u8,
     ) -> AppResult<crate::pool_cache::PoolData> {
+        if sources & crate::pool_cache::SRC_ALL == 0 {
+            // An empty mask is a caller's bug, not a corpus with nothing in it: answering
+            // `items: []` would read as "nothing is similar to this work".
+            return Err(AppError::BadRequest(
+                "no pool sources requested (tags, collab, neighbours)".into(),
+            ));
+        }
+        let want_tags = sources & crate::pool_cache::SRC_TAG != 0;
+        let want_collab = sources & crate::pool_cache::SRC_COLLAB != 0;
+        let want_neighbours = sources & crate::pool_cache::SRC_NEIGHBOUR != 0;
         let mut degraded: Vec<String> = vec!["embedding".into(), "als".into()];
 
         // P2: the pool answers from the 505 MB search snapshot when it is there. The mirror's
         // version groups `work_tags` over a 1.9 GB file whose pages do not survive in a cache
         // shared with everything else on the host; measured 103-171 s cold against 284 ms warm.
-        let tag_pool: Vec<(WorkId, u32)> = match self.graph.as_ref() {
+        let tag_pool: Vec<(WorkId, u32)> = if !want_tags {
+            Vec::new()
+        } else {
+            match self.graph.as_ref() {
             Some(g) => match g.works_by_tag_ids(rarest, seed, pool_cap) {
                 Ok(rows) => rows,
                 Err(e) => {
@@ -606,11 +640,15 @@ impl Engine {
                 }
             },
             None => self.corpus.pool_by_tags(rarest, seed, pool_cap as u32)?,
+            }
         };
         // P2: the neighbour votes come from the precomputed graph when it covers the tag. A
         // tag the graph does not carry falls through to the mirror, and the two are merged, so
         // a partial graph costs time rather than changing the answer.
-        let neighbour_votes_all: Vec<(u32, u32)> = match self.graph.as_ref() {
+        let neighbour_votes_all: Vec<(u32, u32)> = if !want_neighbours {
+            Vec::new()
+        } else {
+            match self.graph.as_ref() {
             Some(g) => {
                 let mut votes: std::collections::HashMap<u32, u32> =
                     std::collections::HashMap::new();
@@ -636,6 +674,7 @@ impl Engine {
                 v
             }
             None => self.corpus.neighbours(rarest, 25)?,
+            }
         };
         let neighbour_tags: Vec<TagId> = neighbour_votes_all
             .iter()
@@ -648,7 +687,10 @@ impl Engine {
             .collect();
         // Same P2 treatment as the first pool, by tag id.
         let neighbour_limit = (pool_cap / 2).max(50);
-        let neighbour_pool: Vec<(WorkId, u32)> = match self.graph.as_ref() {
+        let neighbour_pool: Vec<(WorkId, u32)> = if !want_neighbours {
+            Vec::new()
+        } else {
+            match self.graph.as_ref() {
             Some(g) => match g.works_by_tag_ids(&neighbour_tags, seed, neighbour_limit) {
                 Ok(rows) => rows,
                 Err(e) => {
@@ -657,8 +699,12 @@ impl Engine {
                 }
             },
             None => self.corpus.pool_by_tags(&neighbour_tags, seed, neighbour_limit as u32)?,
+            }
         };
-        let collab: Vec<(WorkId, u32)> = match self.graph.as_ref() {
+        let collab: Vec<(WorkId, u32)> = if !want_collab {
+            Vec::new()
+        } else {
+            match self.graph.as_ref() {
             Some(g) => match g.collab(seed, 400) {
                 Ok(rows) => rows,
                 Err(e) => {
@@ -667,8 +713,9 @@ impl Engine {
                 }
             },
             None => self.corpus.collab_pool(seed, 400)?,
+            }
         };
-        if collab.is_empty() {
+        if want_collab && collab.is_empty() {
             degraded.push("collab".into());
         }
 
@@ -684,11 +731,24 @@ impl Engine {
         // cap 200) declares the same collab allowance as a full page and the cap truncates.
         // Clamping them here was the first version, and it turned a working surface into a
         // 500 because the crate refused a budget larger than the cap.
-        let budget = polaris_candidates::Budget::new()
-            .declare(polaris_candidates::Source::Tags, pool_cap.max(1))
-            .and_then(|b| b.declare(polaris_candidates::Source::Collab, 400))
-            .and_then(|b| b.declare(polaris_candidates::Source::Neighbours, neighbour_limit.max(1)))
-            .map_err(|e| AppError::BadRequest(format!("pool budget: {e}")))?;
+        // One declared source is required, or the budget is empty and `compose` has nothing
+        // to honour: a request that excludes everything is a caller's bug, named as one.
+        let mut budget = polaris_candidates::Budget::new();
+        if want_tags {
+            budget = budget
+                .declare(polaris_candidates::Source::Tags, pool_cap.max(1))
+                .map_err(|e| AppError::BadRequest(format!("pool budget: {e}")))?;
+        }
+        if want_collab {
+            budget = budget
+                .declare(polaris_candidates::Source::Collab, 400)
+                .map_err(|e| AppError::BadRequest(format!("pool budget: {e}")))?;
+        }
+        if want_neighbours {
+            budget = budget
+                .declare(polaris_candidates::Source::Neighbours, neighbour_limit.max(1))
+                .map_err(|e| AppError::BadRequest(format!("pool budget: {e}")))?;
+        }
         let lists = [
             (polaris_candidates::Source::Tags, tag_pool.clone()),
             (polaris_candidates::Source::Collab, collab.clone()),
