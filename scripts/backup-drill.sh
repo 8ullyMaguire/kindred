@@ -76,7 +76,10 @@ trap 'kill "$PID" 2>/dev/null || true; rm -rf "$TMP"' EXIT
 
 # The binary binds only after warming the index and a sample recommendation
 # (~20-40 s on this host), so the wait is generous on purpose.
-for _ in $(seq 1 100); do
+# 300 x 2 s: the restored instance loads the index and warms a page, which on a loaded host is
+# measured in minutes. At 100 x 2 s it timed out mid-gate and the drill failed with curl's exit 28
+# — a start-up cost reported as a broken backup.
+for _ in $(seq 1 300); do
   code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:$PORT/api/v1/health" || true)"
   [ "$code" = "200" ] && break
   sleep 2
@@ -84,8 +87,13 @@ done
 [ "${code:-}" = "200" ] || { echo "FAIL: restored instance never became healthy"; tail -5 "$TMP/serve.log"; exit 1; }
 echo "drill: restored instance healthy on :$PORT"
 
-live_hash="$(curl -s --max-time 90 "$BASE/leaderboard" | sha256sum | cut -d' ' -f1)"
-copy_hash="$(curl -s --max-time 90 "http://127.0.0.1:$PORT/leaderboard" | sha256sum | cut -d' ' -f1)"
+live_hash="$(curl -s --max-time 300 "$BASE/leaderboard" | sha256sum | cut -d' ' -f1)"
+copy_hash="$(curl -s --max-time 300 "http://127.0.0.1:$PORT/leaderboard" | sha256sum | cut -d' ' -f1)"
+if [ -z "$live_hash" ] || [ -z "$copy_hash" ] || [ "$live_hash" = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" ] \
+   || [ "$copy_hash" = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" ]; then
+  echo "FAIL: an empty /leaderboard body (live=${live_hash:0:12} copy=${copy_hash:0:12}) — a timeout is not a difference"
+  exit 1
+fi
 live_mode="$(curl -s "$BASE/api/v1/health" | grep -o '"state_db":"[a-z]*"')"
 copy_mode="$(curl -s "http://127.0.0.1:$PORT/api/v1/health" | grep -o '"state_db":"[a-z]*"')"
 
