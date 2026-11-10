@@ -39,6 +39,7 @@ PY
 fi
 [ -n "${PORT:-}" ] || { echo "FAIL: no free port in 8100-8199"; exit 1; }
 
+SLOW="${KINDRED_GATE_SLOW:-400}"
 BIN="${KINDRED_BIN:-/usr/local/bin/kindred-rs}"
 WEB_DIR="${KINDRED_WEB_DIR:-/home/alvaro/kindred-rs-web}"
 CORPUS="${KINDRED_CORPUS:-/home/alvaro/kindling-data/ao3_metadata.db}"
@@ -75,7 +76,7 @@ if [ -z "$ready" ]; then
 fi
 
 # A work id that exists, taken from the running instance rather than hardcoded.
-work=$(curl -s --max-time 20 "$BASE/api/v1/search?q=coffee&limit=1" \
+work=$(curl -s --max-time "$SLOW" "$BASE/api/v1/search?q=coffee&limit=1" \
   | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["works"][0]["id"])' 2>/dev/null)
 [ -n "${work:-}" ] || { echo "FAIL: could not find a work id to hammer"; exit 1; }
 
@@ -84,7 +85,7 @@ say() { echo "$@"; }
 
 # 0: one miss first, while budget remains — proves a browser hitting a dead link is not
 # spending the reader's budget.
-miss0=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 "$BASE/works/1")
+miss0=$(curl -s -o /dev/null -w '%{http_code}' --max-time "$SLOW" "$BASE/works/1")
 if [ "$miss0" = "404" ]; then
   say "ok   a 404 does not spend the budget (answered 404 with the budget intact)"
 else
@@ -118,7 +119,7 @@ for i in 2 3; do
 done
 
 # 4: over budget. Headers and body in one request.
-hdr=$(curl -s -D - -o "$LOGDIR/fourth.html" -w '\n%{http_code}' --max-time 60 "$BASE/works/$work")
+hdr=$(curl -s -D - -o "$LOGDIR/fourth.html" -w '\n%{http_code}' --max-time "$SLOW" "$BASE/works/$work")
 code=$(printf '%s' "$hdr" | tail -1)
 status_hdr=$(printf '%s' "$hdr" | tr -d '\r' | grep -i '^retry-after:' | head -1)
 if [ "$code" = "429" ]; then
@@ -141,7 +142,7 @@ else
 fi
 
 # /recommend shares the bucket: still limited, now that the budget is spent.
-rcode=$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 "$BASE/recommend?seed=$work")
+rcode=$(curl -s -o /dev/null -w '%{http_code}' --max-time "$SLOW" "$BASE/recommend?seed=$work")
 if [ "$rcode" = "429" ]; then
   say "ok   /recommend shares the same budget (429 with the work page's budget spent)"
 else

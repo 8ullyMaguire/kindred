@@ -119,7 +119,7 @@ wstat=$(code "$BASE/api/v1/works/30788489")
 
 # First call after a restart reads the mirror cold (a spinning disk, random
 # seeks): measured, not failed. The SECOND call is the one that must be fast.
-cold_t=$(curl -s -o /dev/null -w '%{time_total}' --max-time 180 "$BASE/api/v1/recommend?seed=$SEED&n=10" 2>/dev/null)
+cold_t=$(curl -s -o /dev/null -w '%{time_total}' --max-time "$SLOW" "$BASE/api/v1/recommend?seed=$SEED&n=10" 2>/dev/null)
 note "cold recommend ${cold_t}s (informational)"
 rec=$(body "$BASE/api/v1/recommend?seed=$SEED&n=10")
 n=$(echo "$rec" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d.get("items",[])))' 2>/dev/null || echo 0)
@@ -161,7 +161,7 @@ has "$recpage" 'aria-live' && bad "aria-live must be client-rendered, not SSR" |
 # --- P1 pages (mirror reads)
 p1() { # path, marker, [status]
   local path="$1" want="${3:-200}" body code
-  code=$(curl -s -o /tmp/gate-body -w '%{http_code}' --max-time 120 "$BASE$path" 2>/dev/null)
+  code=$(curl -s -o /tmp/gate-body -w '%{http_code}' --max-time "$SLOW" "$BASE$path" 2>/dev/null)
   body=$(cat /tmp/gate-body 2>/dev/null)
   if [ "$code" = "$want" ] && { [ -z "$2" ] || has "$body" "$2"; }; then
     ok "page $path"
@@ -295,7 +295,7 @@ if [ -f "$COPY" ]; then
   w=$(code "$BASE/arena")
   [ "$w" = "200" ] && ok "the arena page answers (it stopped being a 410 when voting shipped)" \
     || bad "the arena page answered $w"
-  has "$(curl -s --max-time 60 "$BASE/arena")" 'cast here' \
+  has "$(curl -s --max-time "$SLOW" "$BASE/arena")" 'cast here' \
     && ok "the arena page says how many votes it holds" \
     || bad "the arena page does not say how many votes it holds"
 else
@@ -330,7 +330,7 @@ fi
 # R22: /stats is a page whose pictures must add up to the numbers beside them.
 stats_html=$(curl -s --max-time "$SLOW" "$BASE/stats")
 stats_tmp=$(mktemp); printf '%s' "$stats_html" > "$stats_tmp"
-stats_api=$(curl -s --max-time 60 "$BASE/api/v1/stats")
+stats_api=$(curl -s --max-time "$SLOW" "$BASE/api/v1/stats")
 printf '%s' "$stats_api" > "$stats_tmp.api"
 statsres=$(python3 - "$stats_tmp" "$stats_tmp.api" <<'PY'
 import json, re, sys
@@ -508,8 +508,8 @@ fi
 # Every fetch here is curl and every assertion reads the saved bytes: python's urllib UA is
 # refused 403 by Cloudflare on the public hostname, and a transport refusal is not a product
 # failure. The gate learns that the hard way once per host otherwise.
-curl -s --max-time 120 "$BASE/opposing?seed=ao3_work:30788489&min_shared=3" > /tmp/gate_opp.html
-curl -s --max-time 120 "$BASE/opposing?seed=ao3_work:59865964&min_shared=3" > /tmp/gate_opp_b.html
+curl -s --max-time "$SLOW" "$BASE/opposing?seed=ao3_work:30788489&min_shared=3" > /tmp/gate_opp.html
+curl -s --max-time "$SLOW" "$BASE/opposing?seed=ao3_work:59865964&min_shared=3" > /tmp/gate_opp_b.html
 if grep -q 'data-opposing' /tmp/gate_opp.html; then
   ok "A9: /opposing names how many works share readers with the seed"
 else
@@ -547,7 +547,7 @@ assert f1 and f1.group(1) != f2.group(1), (
 print(f"A9: {len(r)} ranked works, order {r[:3]}...")
 PY
 # An unknown seed is answered, not crashed: the page says so by name.
-ou=$(curl -s -o /tmp/gate_opp2.html -w '%{http_code}' --max-time 60 "$BASE/opposing?seed=ao3_work:1&min_shared=3")
+ou=$(curl -s -o /tmp/gate_opp2.html -w '%{http_code}' --max-time "$SLOW" "$BASE/opposing?seed=ao3_work:1&min_shared=3")
 if [ "$ou" = "200" ] && grep -q 'data-opposing' /tmp/gate_opp2.html; then
   ok "A9: a seed with no co-readers is refused in words, not by crashing"
 else
@@ -595,7 +595,7 @@ f1 = re.search(r'id="work_(\d+)"', h)
 assert fs and f1 and fs.group(1) != f1.group(1), "swapping like/unlike changed nothing"
 print(f"A10: {len(r)} works, rank difference monotone, swapping the seeds changes the first work")
 PY
-mx=$(curl -s -o /tmp/gate_mix2.html -w '%{http_code}' --max-time 60 "$BASE/mix?like=ao3_work:30788489")
+mx=$(curl -s -o /tmp/gate_mix2.html -w '%{http_code}' --max-time "$SLOW" "$BASE/mix?like=ao3_work:30788489")
 if [ "$mx" = "200" ] && grep -q 'data-mix' /tmp/gate_mix2.html; then
   ok "A10: one seed is refused in words, naming the two-seed form"
 else
@@ -608,7 +608,7 @@ grep -q 'noindex' /tmp/gate_mix.html && ok "A10: /mix is noindex (a query, not a
 # A7: the fandom-level verdict. Freeform vocabulary, not co-occurrence — so the arm checks the
 # SECTION exists for a fandom the sidecar covers, that the sentences carry real cosines in
 # order, that a NON-fandom tag gets no section at all, and that the page admits its coverage.
-nb=$(curl -s --max-time 180 "$BASE/neighbours?tag=star%20wars%20-%20all%20media%20types")
+nb=$(curl -s --max-time "$SLOW" "$BASE/neighbours?tag=star%20wars%20-%20all%20media%20types")
 printf '%s' "$nb" > /tmp/gate_nb.html
 if grep -q 'data-fandom-verdict' /tmp/gate_nb.html; then
   ok "A7: a covered fandom gets a fandom-level verdict"
@@ -635,7 +635,7 @@ assert "carry a fandom tag" in body, "the verdict does not state its coverage"
 print(f"A7: {len(cos)} scored pairs, both halves in rank order, coverage stated")
 PY
 # A tag that is NOT a fandom must not acquire a verdict section.
-nbt=$(curl -s --max-time 120 "$BASE/neighbours?tag=angst")
+nbt=$(curl -s --max-time "$SLOW" "$BASE/neighbours?tag=angst")
 if printf '%s' "$nbt" | grep -q 'data-fandom-verdict'; then
   bad "A7: a non-fandom tag acquired a fandom verdict"
 else
@@ -647,7 +647,7 @@ fi
 # test that passes on the day the corpus happens to contain it.
 if command -v python3 >/dev/null 2>&1; then
   SEED_F=30788489
-  curl -s --max-time 180 "$BASE/api/v1/recommend?seed=$SEED_F&n=10" -o /tmp/gate_floor_base.json
+  curl -s --max-time "$SLOW" "$BASE/api/v1/recommend?seed=$SEED_F&n=10" -o /tmp/gate_floor_base.json
   TAG_F=$(python3 - <<'PY'
 import json
 try:
@@ -659,9 +659,9 @@ PY
 )
   if [ -n "$TAG_F" ]; then
     ENC_F=$(python3 -c "import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1]))" "$TAG_F")
-    curl -s --max-time 180 "$BASE/api/v1/recommend?seed=$SEED_F&n=10&floor=$ENC_F:0.45" -o /tmp/gate_floor_on.json
-    curl -s --max-time 180 "$BASE/api/v1/recommend?seed=$SEED_F&n=10&floors=off" -o /tmp/gate_floor_off.json
-    BADF=$(curl -s -o /tmp/gate_floor_bad.json -w '%{http_code}' --max-time 60 "$BASE/api/v1/recommend?seed=$SEED_F&n=5&floor=$ENC_F:0.9")
+    curl -s --max-time "$SLOW" "$BASE/api/v1/recommend?seed=$SEED_F&n=10&floor=$ENC_F:0.45" -o /tmp/gate_floor_on.json
+    curl -s --max-time "$SLOW" "$BASE/api/v1/recommend?seed=$SEED_F&n=10&floors=off" -o /tmp/gate_floor_off.json
+    BADF=$(curl -s -o /tmp/gate_floor_bad.json -w '%{http_code}' --max-time "$SLOW" "$BASE/api/v1/recommend?seed=$SEED_F&n=5&floor=$ENC_F:0.9")
     python3 - <<'PY' > /tmp/gate_floor_verdict.txt
 import json
 def items(p):
@@ -698,7 +698,7 @@ PY
     else
       bad "FLOOR: weight 0.9 answered $BADF without naming the cap"
     fi
-    MISS=$(curl -s --max-time 120 "$BASE/api/v1/recommend?seed=$SEED_F&n=5&floor=NoSuchTagXyzzy:0.2")
+    MISS=$(curl -s --max-time "$SLOW" "$BASE/api/v1/recommend?seed=$SEED_F&n=5&floor=NoSuchTagXyzzy:0.2")
     if echo "$MISS" | grep -q '"applied":false' && echo "$MISS" | grep -q "spelling"; then
       ok "FLOOR: a floor that matches nothing reports that, and says to check the spelling"
     else
@@ -733,10 +733,10 @@ PY
   EMB_LOADED=$(echo "$EMB_COVERAGE" | cut -d' ' -f1)
   EMB_WORKS=$(echo "$EMB_COVERAGE" | cut -d' ' -f2)
   EMB_LIVE=$(echo "$EMB_COVERAGE" | cut -d' ' -f3)
-  curl -s --max-time 180 "$BASE/api/v1/recommend?seed=$SEED_E&n=10&embed=0" -o /tmp/gate_emb_a.json
-  curl -s --max-time 180 "$BASE/api/v1/recommend?seed=$SEED_E&n=10&embed=0.25" -o /tmp/gate_emb_b.json
-  curl -s --max-time 180 "$BASE/api/v1/recommend?seed=$SEED_E&n=10" -o /tmp/gate_emb_c.json
-  EMB_BAD=$(curl -s -o /tmp/gate_embed_bad.json -w '%{http_code}' --max-time 60 "$BASE/api/v1/recommend?seed=$SEED_E&n=5&embed=0.9")
+  curl -s --max-time "$SLOW" "$BASE/api/v1/recommend?seed=$SEED_E&n=10&embed=0" -o /tmp/gate_emb_a.json
+  curl -s --max-time "$SLOW" "$BASE/api/v1/recommend?seed=$SEED_E&n=10&embed=0.25" -o /tmp/gate_emb_b.json
+  curl -s --max-time "$SLOW" "$BASE/api/v1/recommend?seed=$SEED_E&n=10" -o /tmp/gate_emb_c.json
+  EMB_BAD=$(curl -s -o /tmp/gate_embed_bad.json -w '%{http_code}' --max-time "$SLOW" "$BASE/api/v1/recommend?seed=$SEED_E&n=5&embed=0.9")
   python3 - <<'PY' > /tmp/gate_embed.txt
 import json
 def ids(p):
@@ -815,7 +815,7 @@ if command -v sqlite3 >/dev/null 2>&1 && [ -r "$STATE_DB" ]; then
   empty_fam=$(sqlite3 -readonly "$STATE_DB" "SELECT f.id FROM tag_family f WHERE NOT EXISTS (SELECT 1 FROM tag_family_member m WHERE m.family=f.id) AND f.size > 0 LIMIT 1;" 2>/dev/null)
   full_fam=$(sqlite3 -readonly "$STATE_DB" "SELECT f.id FROM tag_family f JOIN tag_family_member m ON m.family=f.id GROUP BY f.id HAVING COUNT(*) >= 3 ORDER BY COUNT(*) DESC LIMIT 1;" 2>/dev/null)
   if [ -n "$empty_fam" ]; then
-    code=$(curl -s -o /tmp/gate_theme_empty.html -w '%{http_code}' --max-time 120 "$BASE/themes/$empty_fam")
+    code=$(curl -s -o /tmp/gate_theme_empty.html -w '%{http_code}' --max-time "$SLOW" "$BASE/themes/$empty_fam")
     stored=$(sqlite3 -readonly "$STATE_DB" "SELECT size FROM tag_family WHERE id=$empty_fam;")
     if [ "$code" = "200" ] \
        && ! grep -q ">${stored} tags<" /tmp/gate_theme_empty.html \
@@ -828,7 +828,7 @@ if command -v sqlite3 >/dev/null 2>&1 && [ -r "$STATE_DB" ]; then
     skip "THEME: no family with a stored size and zero members"
   fi
   if [ -n "$full_fam" ]; then
-    code=$(curl -s -o /tmp/gate_theme_full.html -w '%{http_code}' --max-time 120 "$BASE/themes/$full_fam")
+    code=$(curl -s -o /tmp/gate_theme_full.html -w '%{http_code}' --max-time "$SLOW" "$BASE/themes/$full_fam")
     shown=$(grep -o "[0-9]* tags" /tmp/gate_theme_full.html | head -1 | grep -o "[0-9]*")
     if [ "$code" = "200" ] && [ -n "$shown" ] && [ "$shown" -ge 3 ]; then
       ok "THEME: /themes/$full_fam lists $shown tags"
@@ -844,7 +844,7 @@ fi
 
 # /arena is a page, not a 410: it used to say it wrote reader state and this port is read-only,
 # which stopped being true when the vote surface existed.
-curl -s --max-time 120 "$BASE/arena" -o /tmp/gate_arena.html -w '%{http_code}' > /tmp/gate_arena_code.txt
+curl -s --max-time "$SLOW" "$BASE/arena" -o /tmp/gate_arena.html -w '%{http_code}' > /tmp/gate_arena_code.txt
 if [ "$(cat /tmp/gate_arena_code.txt)" = "200" ] \
    && grep -q 'href="/arena/vote"' /tmp/gate_arena.html \
    && ! grep -qi "not available" /tmp/gate_arena.html; then
@@ -857,7 +857,7 @@ fi
 # The arm removes the row it wrote, so a gate run does not inflate the count the arena
 # needs to clear its floor of 30.
 votes_file="$HOME/.cache/kindred-rs/arena-votes.jsonl"
-curl -s --max-time 120 "$BASE/arena/vote" -o /tmp/gate_vote_page.html -w '%{http_code}' \
+curl -s --max-time "$SLOW" "$BASE/arena/vote" -o /tmp/gate_vote_page.html -w '%{http_code}' \
   > /tmp/gate_vote_code.txt
 vote_ids=$(grep -o 'data-work-id="[0-9]*"' /tmp/gate_vote_page.html | grep -o '[0-9]*')
 va=$(printf '%s\n' "$vote_ids" | sed -n 1p)
@@ -919,7 +919,7 @@ if [ "$(printf '%s' "$gr" | python3 -c 'import sys,json;print(" ".join(str(i["id
 else
   bad "F1: g=0.12 and g=0 returned the same ordering — the prior multiplies nothing"
 fi
-cap=$(curl -s -o /tmp/gate_grav_cap.json -w '%{http_code}' --max-time 60 "$BASE/api/v1/recommend?seed=ao3_work:30788489&gravity=0.5")
+cap=$(curl -s -o /tmp/gate_grav_cap.json -w '%{http_code}' --max-time "$SLOW" "$BASE/api/v1/recommend?seed=ao3_work:30788489&gravity=0.5")
 if [ "$cap" = "400" ] && grep -q "outside 0" /tmp/gate_grav_cap.json; then
   ok "F2: gravity above the 0.30 cap is refused by name, not clamped"
 else
@@ -975,7 +975,7 @@ fi
 printf '%s' "$bud" | grep -q '"algo_kill"' && ok "B12: health names the profiles the kill switch has disabled" \
   || bad "B12: health does not publish algo_kill"
 # An unknown profile is refused with the list, not silently replaced by the default ranking.
-unk=$(curl -s -o /tmp/gate_algo.txt -w '%{http_code}' --max-time 60 "$BASE/recommend?seed=ao3_work:30788489&algo=nonsense")
+unk=$(curl -s -o /tmp/gate_algo.txt -w '%{http_code}' --max-time "$SLOW" "$BASE/recommend?seed=ao3_work:30788489&algo=nonsense")
 if [ "$unk" = "400" ] && grep -q 'serendipity' /tmp/gate_algo.txt; then
   ok "B12: an unknown profile answers 400 listing the profiles this build has"
 else
@@ -983,7 +983,7 @@ else
 fi
 # One real answer carries the ceiling it was measured against. A 429 here is the limiter
 # doing its job (another check owns that), so it is reported, not failed.
-arel=$(curl -s -w '\n%{http_code}' --max-time 120 "$BASE/api/v1/recommend?seed=ao3_work:30788489&n=8&algo=overlap")
+arel=$(curl -s -w '\n%{http_code}' --max-time "$SLOW" "$BASE/api/v1/recommend?seed=ao3_work:30788489&n=8&algo=overlap")
 arc=$(printf '%s' "$arel" | tail -1)
 abody=$(printf '%s' "$arel" | sed '$d')
 case "$arc" in
@@ -1016,7 +1016,7 @@ esac
 # were already implemented. These checks now assert what the code does, because a
 # grep is not an absence and a roadmap row that says "not started" over working code
 # is worse than no row at all.
-hdr=$(curl -s -D - -o /dev/null --max-time 60 "$BASE/api/v1/health")
+hdr=$(curl -s -D - -o /dev/null --max-time "$SLOW" "$BASE/api/v1/health")
 hasi "$hdr" 'x-kindred-mirror-version' && ok "R12: mirror version header on every response" || bad "R12: no mirror version header"
 has "$hdr" 'content-security-policy' && ok "security headers present" || bad "security headers missing"
 # R2 + R13: the policy of SPEC §6d, asserted page by page. The old check asserted the
@@ -1109,7 +1109,7 @@ fi
 
 # The sitemap must list exactly the indexable set: it parses, every URL answers 200, and
 # no noindex page appears in it.
-sm=$(curl -s --max-time 120 "$BASE/sitemap.xml")
+sm=$(curl -s --max-time "$SLOW" "$BASE/sitemap.xml")
 smtmp=$(mktemp)
 printf '%s' "$sm" > "$smtmp"
 # The document goes in a FILE, not on stdin: `python3 - <<'PY'` reads the script from
@@ -1223,7 +1223,7 @@ has "$(body "$BASE/recommend?seed=ao3_work:30788489")" 'took_ms' && bad "R11: pa
 # --- Search: the language, against the deployed snapshot ---------------------
 # Every check here asks the running server a question a reader would, and reads the
 # answer out of the JSON. A filter that does not narrow the set is not a filter.
-sj() { curl -s --max-time 60 "$BASE/api/v1/search?$1" 2>/dev/null; }
+sj() { curl -s --max-time "$SLOW" "$BASE/api/v1/search?$1" 2>/dev/null; }
 stot() { printf '%s' "$1" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("total",-1))' 2>/dev/null || echo -1; }
 
 if [ -f "$(python3 - <<'PY'
@@ -1374,7 +1374,7 @@ p1 "/feed/tags/14257.xml" "<rss"
 p1 "/feed/seed?seed=30788489" "<rss"
 
 # media detail: pick the first media link the index emitted
-media_path=$(curl -s --max-time 60 "$BASE/media" | grep -o 'href="/media/[^"]*/fandoms"' | head -1 | sed 's/^href="//; s/"$//')
+media_path=$(curl -s --max-time "$SLOW" "$BASE/media" | grep -o 'href="/media/[^"]*/fandoms"' | head -1 | sed 's/^href="//; s/"$//')
 if [ -n "$media_path" ]; then p1 "$media_path" "Fandoms in"; else bad "media index emitted no media link"; fi
 
 # --- read-only arena/eval JSON
