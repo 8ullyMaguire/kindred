@@ -142,6 +142,8 @@ docs/           SPEC, PLAN, ROADMAP
 - `docs/SPEC.md` — goals, non-goals, interfaces, success criteria.
 - `docs/PLAN.md` — the build plan, step by step, with the command that accepts each.
 - `docs/ROADMAP.md` — P0 status, P1 parity table, blockers, archive criterion.
+- `docs/FEEDBACK.md` — the reader key, the feedback ladder, the three declared instance
+  sources, the ramp's guards, and the replay instrument that must run before any of it is built.
 - `~/secondbrain/10-Projects/kindred/BRAINSTORM-2026-11-07-rust-port.md` — the
   design review this port answers, with the rejected alternatives.
 

@@ -59,6 +59,11 @@ own, so a reader who knows AO3 can use it without learning a new interface.
 - TMPDIR on the build host must be under `/` (the 4 GB `/tmp` tmpfs is too small
   for a release build).
 - All times UTC. Dates in the mirror are AO3 display format (`07 Nov 2026`).
+- **One owner per store.** `src/corpus.rs` is the only opener of the corpus, and the corpus is
+  read-only from this binary. Reader feedback introduces the first *mutable* store
+  (`docs/FEEDBACK.md` §10): it lives in its own directory, is owned by exactly one module, and the two
+  stores never read each other. This is an amendment, not an exception — "corpus.rs is the only SQLite
+  owner" survives because the feedback log is not the corpus.
 
 ## 5. Interfaces
 
@@ -229,7 +234,9 @@ g_S(u_r) = min(g_max_S, g_floor_S + g_slope_S · u_r)
 ```
 
 That document wins where this one disagrees. So this section states, term by term, what kindred
-already is, what it is not, and why — because "we follow the estate model" written without the
+already is, what it is not, and why. **The reader field and the ramp are no longer refused: they are
+specified in `docs/FEEDBACK.md` (2026-11-10) and gated on a replay measurement that must run first.**
+What follows is the state of this section before that decision, with the reversal marked. — because "we follow the estate model" written without the
 differences is exactly the kind of claim that reads as compliance and behaves as drift.
 
 **Aligned, and gated (no change needed).**
@@ -257,7 +264,14 @@ source is roadmap row GM1**, and until it ships this section says "one declared 
 
 **Refused — with the reason, because the reason is structural, not an omission.**
 
-*The reader field.* Kindred has no accounts by design (SPEC §3: "no accounts, no login, no OAuth").
+*The reader field — **REVERSED 2026-11-10 by owner decision**, see `docs/FEEDBACK.md`.* The paragraph
+below is kept because the reason it gives is still the reason the decision had to be explicit: an
+identity is a privacy decision, so it cannot arrive as a side effect of a recommendation feature. The
+owner has made that decision: an **opaque reader key** (no email, no password, recovery code for
+portability, one-route erasure) rather than accounts, which keeps invariant 4 satisfied by holding
+almost nothing. What follows is the original refusal, preserved as history.
+
+*The reader field (original refusal).* Kindred has no accounts by design (SPEC §3: "no accounts, no login, no OAuth").
 A reader field needs a stable identity to accumulate against, and the estate model's invariant 4 —
 "the reader field belongs to its reader; the operator may not browse it" — makes that identity a
 *privacy decision*, not a storage one: the only identity kindred could mint is an opaque visitor
@@ -267,11 +281,14 @@ taste in the browser (`web/src/lib/session.js`, last 30 opened works, cleared in
 sent anywhere) — a positive term the reader owns and the operator cannot see, which is invariant 4
 satisfied by never holding the data.
 
-*The ramp `g(u)`.* With no reader field there is no `u` — the estate model is explicit that
-wall-clock tenure "measures nothing" and that a static instance-wide `g` is rejected because it is
-unobservable as a change for any single reader. Kindred's `w` is therefore the **ceiling**, exactly
-as the estate table says, and no ramp is specified here. Shipping a "ramp" over a counter kindred
-does not have would be a constant wearing the ramp's name — the same defect the model names in §5.
+*The ramp `g(u)` — sequenced, not refused.* With no reader field there is no `u` — the estate model is
+explicit that wall-clock tenure "measures nothing" and that a static instance-wide `g` is rejected
+because it is unobservable as a change for any single reader. Kindred's `w` is therefore the **ceiling**
+today, exactly as the estate table says. Once a reader field exists (`docs/FEEDBACK.md`), the ramp
+becomes buildable and its own row: the exploration share, the held-out non-inferiority bound and the
+coverage guardrail are all pre-registered there, and the ramp ships only if the replay clears them.
+Shipping a ramp over a counter kindred does not have would be a constant wearing the ramp's name — the
+same defect the model names in §5.
 
 **One conflict inside the estate document, resolved here.** `gravity-model.md` §5 says the gate for
 "a gravity that does nothing" is "two settings producing two different served orders on a fixture,
