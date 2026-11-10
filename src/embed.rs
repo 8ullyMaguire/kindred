@@ -35,9 +35,9 @@ pub const MAX_EMBED: f64 = 0.30;
 ///
 /// The axis is built, reported and available (`&embed=0.12`), but it does not lean unless a
 /// reader asks. Measured on 200 paired readers at k=10: recall@10 0.2840 on tags alone vs 0.2795
-/// with a 0.12 lean — a delta of −0.0045, 95% CI [−0.0130, +0.0050]. The rule fixed before the
+/// with a 0.12 lean — a delta of −0.0045, 95% CI [−0.0140, +0.0050]. The rule fixed before the
 /// data was "keep the lean while the interval's lower bound stays ≥ −0.010"; it came in at
-/// −0.0130, so the default is 0 and the knob stays. A tie does not earn a default.
+/// −0.0140, so the default is 0 and the knob stays. A tie does not earn a default.
 pub const DEFAULT_EMBED: f64 = 0.0;
 
 /// How much of a summary the model sees. 384 characters is roughly 90 tokens; the tokenizer is
