@@ -15,10 +15,15 @@ note() { printf '  ..   %s\n' "$1"; }
 
 # One retry on 000 (a timeout under memory pressure is not the same failure as
 # a wrong status), and a 90 s ceiling because a cold tag scan can outlast 45.
+# One budget for paths that build something the first time they are asked: /stats and the tag
+# search both take ~2-4 minutes cold on this host (measured 127 s and 100 s on an idle one), and
+# every 90-180 s budget in this file became a false failure under load. Overridable, because a
+# gate that cannot be told "this host is slow" gets its timeouts raised one arm at a time.
+SLOW="${KINDRED_GATE_SLOW:-400}"
 code() {
   local c
-  c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 90 "$1" 2>/dev/null)
-  if [ "$c" = "000" ]; then sleep 2; c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 90 "$1" 2>/dev/null); fi
+  c=$(curl -s -o /dev/null -w '%{http_code}' --max-time "$SLOW" "$1" 2>/dev/null)
+  if [ "$c" = "000" ]; then sleep 2; c=$(curl -s -o /dev/null -w '%{http_code}' --max-time "$SLOW" "$1" 2>/dev/null); fi
   printf '%s' "$c"
 }
 # `grep -q` inside a pipeline exits early, which SIGPIPEs the writer; with
@@ -26,7 +31,7 @@ code() {
 # buffer (64 KB). Match in the shell instead: no writer, no race.
 has()  { case "$1" in *"$2"*) return 0 ;; *) return 1 ;; esac; }
 hasi() { local hay=${1,,} needle=${2,,}; case "$hay" in *"$needle"*) return 0 ;; *) return 1 ;; esac; }
-body() { curl -s --max-time 150 "$1" 2>/dev/null; }
+body() { curl -s --max-time "$SLOW" "$1" 2>/dev/null; }
 # Count occurrences of a fixed string. Used where the check must fail on an
 # EMPTY result: a page title proves the route exists, not that it has data —
 # which is how /author shipped returning zero works for every byline.
@@ -323,7 +328,7 @@ fi
 
 # W7: load test with the rule stated in the script, not after the numbers.
 # R22: /stats is a page whose pictures must add up to the numbers beside them.
-stats_html=$(curl -s --max-time 120 "$BASE/stats")
+stats_html=$(curl -s --max-time "$SLOW" "$BASE/stats")
 stats_tmp=$(mktemp); printf '%s' "$stats_html" > "$stats_tmp"
 stats_api=$(curl -s --max-time 60 "$BASE/api/v1/stats")
 printf '%s' "$stats_api" > "$stats_tmp.api"
@@ -382,7 +387,7 @@ else
 fi
 
 # R21: the computed shelves are subscribable, and the OPML names only feeds that answer.
-opml=$(curl -s --max-time 60 "$BASE/feed.opml")
+opml=$(curl -s --max-time "$SLOW" "$BASE/feed.opml")
 opml_tmp=$(mktemp); printf '%s' "$opml" > "$opml_tmp"
 opmlres=$(python3 - "$opml_tmp" "$BASE" <<'PY'
 import sys, urllib.request, xml.etree.ElementTree as ET
