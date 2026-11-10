@@ -290,6 +290,12 @@ if [ "${KINDRED_GATE_EVAL:-0}" = "1" ]; then
   [ "$linecount" -ge 5 ] && ok "eval --dump-users writes one line per reader ($linecount)" || bad "eval dump had $linecount lines for 5 readers"
   has "$ev" '95% CI' && ok "eval prints a confidence interval" || bad "eval printed no interval"
   has "$ev" 'NO-VERDICT' && ok "eval refuses NO VERDICT below the reader floor" || bad "eval claimed a verdict on 5 readers"
+  # FB1c: an arm is only a measurement if the report says which pull it ran. A neutral arm and a
+  # leaned arm that print the same label are one run compared with itself, and the interval then
+  # reads as a measured tie.
+  has "$ev" 'g=off' && ok "eval names a neutral arm as g=off" || bad "eval did not name the neutral arm"
+  evg=$(/usr/local/bin/kindred-rs eval --algo overlap --against full --readers 5 --k 5 --gravity 0.12 2>&1)
+  has "$evg" 'g=0.12' && ok "eval names the pull it measured (g=0.12)" || bad "eval did not name g=0.12"
   rm -f "$dumpf"
 else
   ok "eval run skipped (KINDRED_GATE_EVAL=1 runs it; it costs minutes and is a measurement)"

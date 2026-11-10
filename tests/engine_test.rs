@@ -232,13 +232,14 @@ fn the_prior_moves_the_order() {
         .recommend(1, &RecReq::new(6, 100, "full".into()).with_gravity(Some(0.0)))
         .unwrap();
     let leaned = engine
-        .recommend(1, &RecReq::new(6, 100, "full".into()).with_gravity(Some(0.30)))
+        .recommend(1, &RecReq::new(6, 100, "full".into()).with_gravity(Some(kindred_rs::profile::MAX_GRAVITY)))
         .unwrap();
 
     assert_ne!(
         ids(&neutral),
         ids(&leaned),
-        "the prior is applied at 0.30 and changed nothing: {}",
+        "the prior is applied at the cap ({}) and changed nothing: {}",
+        kindred_rs::profile::MAX_GRAVITY,
         ids(&neutral).len()
     );
     // The rule that outlives the field: the answer never names the prior it used.
@@ -338,4 +339,24 @@ fn a_tag_disjoint_cohort_contains_only_pairs_that_share_no_tag() {
     } else {
         assert!(checked > 0, "cohort members carry no pairs");
     }
+}
+
+#[test]
+fn the_eval_arm_carries_the_pull_and_the_report_names_it() {
+    // FB1c measures the ceiling with `eval --gravity 0.30`. Two arms run through `arm_for`, and if
+    // the flag stops being forwarded the two arms become one run compared with itself — which
+    // prints a clean "difference +0.0000" and reads as a measured tie. Assert the forwarding, and
+    // assert arm A stays neutral so "prior off" is not silently "prior on".
+    use kindred_rs::eval::arm_for;
+    use kindred_rs::pool_cache::SRC_ALL;
+    let neutral = arm_for("full", 10, 100, SRC_ALL, None, None);
+    assert_eq!(neutral.gravity, None, "arm A must be neutral");
+    let leaned = arm_for("full", 10, 100, SRC_ALL, None, Some(kindred_rs::profile::MAX_GRAVITY));
+    assert_eq!(
+        leaned.gravity,
+        Some(kindred_rs::profile::MAX_GRAVITY),
+        "the pull did not reach the request"
+    );
+    let embedded = arm_for("full", 10, 100, SRC_ALL, Some(0.12), None);
+    assert_eq!(embedded.embed, Some(0.12), "the embedding arm stopped being forwarded");
 }

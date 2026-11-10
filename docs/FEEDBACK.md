@@ -149,7 +149,7 @@ reader to ramp over is a constant wearing the ramp's name.
 | recall floor | the personalised arm must beat the popularity floor by **≥ 1.25×** | a personalised list that does not beat popularity is a buy-sort with extra steps |
 | coverage guardrail | distinct works served per reader per week must not fall below **0.8×** the pre-change value | a metric that wins by serving the same ten works has made the product worse |
 | instance movement | ≤ **10 %** of field weight replaced per week | one reader cannot rewrite the theme |
-| ceiling | `g_max < 1.0` on every surface (kindred: 0.30) | disagreement stays representable |
+| ceiling | `g_max < 1.0` on every surface, and **0.12** in kindred since 2026-11-10: 0.30 was measured at **−4.45 points of recall@10** (ROADMAP FB1c), so the ramp's ceiling is a value with a measurement behind it | disagreement stays representable, and the pull does not become the ranking |
 
 **Convergence, stated as two numbers.** The claim is not "readers become more similar to me"; it is:
 

@@ -134,14 +134,18 @@ where `w_t` is the profile weight and `e_t` its evidence (works behind that tag)
 evidence contributes weight 0, so a 1-work tag cannot outvote a 20-work tag. Candidates sharing no
 profile tag score 0 rather than being dropped — the prior is a pull, not a filter.
 
-**How much.** `g ∈ [0, 0.30]` is the coefficient in the active weight spec (`spec' = spec with
+**How much.** `g ∈ [0, 0.12]` is the coefficient in the active weight spec (`spec' = spec with
 owner_taste = g`), configured by `KINDRED_GRAVITY` (default `0.12`) and per surface
 (`KINDRED_GRAVITY_WORKS`, `KINDRED_GRAVITY_HOME`, …). There is **no request parameter**: `&gravity=`
 is ignored and not echoed (it was removed in `b48da64`), because a request-scoped switch would let a
 reader turn disclosure on and off and subtract the two answers.
 
-- **Capped at 0.30**, enforced in config parsing. Above that it stops being a lean and becomes the
-  ranking.
+- **Capped at 0.12**, enforced in config parsing. The cap was 0.30 until 2026-11-10, when it was
+  measured: `eval --gravity 0.30` over 200 paired readers cost **4.45 points of recall@10** (0.2965
+  neutral vs 0.2520 leaned, 95 % CI [+0.0260, +0.0635]) — four times the 1-point tolerance the
+  pre-registered rule allowed. A cap that measurably breaks the ranker is a setting, not a cap
+  (ROADMAP FB1c). 0.12 is the only value whose measurement does not exclude a small cost, and even
+  that one returned NO VERDICT at 120 readers.
 - `g = 0` is a supported, tested configuration: the site must work as a neutral recommender.
 
 **Where it applies — measured, not asserted.** The prior is passed at **seven call sites**, and this
@@ -182,7 +186,7 @@ Three guards make that a property rather than a promise:
 
 | guard | what it proves |
 |---|---|
-| `scripts/gate.sh` G0 arms (5) | a ranked answer names none of *gravity*, *owner*, *taste*; `&gravity=` is ignored; the cap above 0.30 is a startup error |
+| `scripts/gate.sh` G0 arms (5) | a ranked answer names none of *gravity*, *owner*, *taste*; `&gravity=` is ignored; the cap above 0.12 is a startup error |
 | `tests/engine_test.rs::the_prior_moves_the_order` | the order differs at `g=0` and `g=0.30` **and** the serialised answer contains none of those three words — the prior is real and unnamed in one test |
 | `meta.degraded` naming | when the profile is missing or below the evidence gate, the ranking runs neutral and the *degradation* is named (absence of a signal is never a silent zero) |
 

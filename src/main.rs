@@ -331,6 +331,7 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
         kindred_rs::pool_cache::SRC_ALL,
         sources_b,
         flag_value(args, "--embed").and_then(|v| v.parse::<f64>().ok()),
+        flag_value(args, "--gravity").and_then(|v| v.parse::<f64>().ok()),
         metric,
     )?;
 
@@ -412,11 +413,15 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
     }
 
     println!(
-        "eval: {} [pool: {}] vs {} [pool: {}] over {} paired readers / {} pairs at k={} (metric: {})\n  recall@{} {} {:.4} / {} {:.4}\n  difference {:+.4}  95% CI [{:+.4}, {:+.4}]\n  VERDICT: {} — {}",
+        "eval: {} [pool: {}] vs {} [pool: {}, g={}] over {} paired readers / {} pairs at k={} (metric: {})\n  recall@{} {} {:.4} / {} {:.4}\n  difference {:+.4}  95% CI [{:+.4}, {:+.4}]\n  VERDICT: {} — {}",
         report.algo_a,
         mask_label(report.sources_a),
         report.algo_b,
         mask_label(report.sources_b),
+        match report.gravity_b {
+            Some(g) => format!("{g:.2}"),
+            None => "off".to_string(),
+        },
         report.readers,
         report.pairs,
         report.k,

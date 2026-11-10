@@ -34,7 +34,15 @@ pub const MIN_EVIDENCED_TAGS: usize = 100;
 pub const MIN_WORKS: u32 = 20;
 /// Above this the prior stops being a lean and starts being the ranking. Enforced in config
 /// parsing (SPEC §6a), not in the UI.
-pub const MAX_GRAVITY: f64 = 0.30;
+///
+/// **Lowered from 0.30 to 0.12 on 2026-11-10, because the old cap was measured.** ROADMAP FB1c ran
+/// `eval --gravity 0.30` over 200 paired readers (k=10, pool `all`, tune `full`): recall@10 **0.2965
+/// neutral vs 0.2520 leaned**, difference +0.0445 in the neutral arm's favour, 95 % CI
+/// **[+0.0260, +0.0635]**. The pull at the old ceiling costs 2.6–6.4 points of held-out recall — a
+/// 15 % relative loss, four times the 1-point tolerance the rule allowed. A cap that measurably
+/// breaks the ranker is not a cap, it is a setting; 0.12 is the only value with a measurement that
+/// does not exclude a small cost (F6, Δ −0.0053, CI [−0.0183, +0.0078], NO VERDICT at 120 readers).
+pub const MAX_GRAVITY: f64 = 0.12;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileTag {

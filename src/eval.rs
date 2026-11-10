@@ -40,6 +40,8 @@ pub struct Report {
     /// unattributable — which is exactly how the first R4 run printed.
     pub sources_a: u8,
     pub sources_b: u8,
+    /// The instance pull arm B was run at, so a report cannot be read as "prior off" when it was on.
+    pub gravity_b: Option<f64>,
     /// What the held-out pairs were scored on. A report that does not name it invites the next
     /// reader to compare a tag-disjoint number with an all-pairs number.
     pub metric: &'static str,
@@ -84,7 +86,14 @@ fn mask_label(mask: u8) -> String {
     parts.join("+")
 }
 
-fn arm_for(algo: &str, k: usize, pool: usize, sources: u8, embed: Option<f64>) -> RecReq {
+pub fn arm_for(
+    algo: &str,
+    k: usize,
+    pool: usize,
+    sources: u8,
+    embed: Option<f64>,
+    gravity: Option<f64>,
+) -> RecReq {
     RecReq::new(k, pool, "full".to_string())
         .with_algo(if algo.is_empty() || algo == "full" {
             None
@@ -93,6 +102,7 @@ fn arm_for(algo: &str, k: usize, pool: usize, sources: u8, embed: Option<f64>) -
         })
         .with_sources(sources)
         .with_embed(embed)
+        .with_gravity(gravity)
 }
 
 /// Share of the reader's held-out works that the algorithm returned in the top k.
@@ -211,6 +221,9 @@ pub fn run(
     sources_a: u8,
     sources_b: u8,
     embed_b: Option<f64>,
+    // The instance pull is a blend like the others, so it is an arm setting too: `--gravity g`
+    // measures "the same ranker with the prior on at g" (ROADMAP FB1c). Arm A is always neutral.
+    gravity_b: Option<f64>,
     metric: Metric,
 ) -> AppResult<Report> {
     // Two cohort shapes, because the metric decides what a reader is worth. `All` streams the
@@ -220,12 +233,12 @@ pub fn run(
         Metric::All => None,
         Metric::TagDisjoint => Some(disjoint_cohort(engine, max_readers)?),
     };
-    let req_a = arm_for(algo_a, k, engine.cfg_pool_cap(), sources_a, None);
+    let req_a = arm_for(algo_a, k, engine.cfg_pool_cap(), sources_a, None, None);
     // A source mask is a POOL change, not a weighting one: the two arms may therefore also
     // differ only by mask, which is what row R4 measures (`docs/ROADMAP.md`).
     // The semantic lean is a BLEND, not a tune weight, so it is an arm setting like the mask:
     // `--embed w` measures "the same ranker with the axis on" (`docs/ROADMAP.md` E5).
-    let req_b = arm_for(algo_b, k, engine.cfg_pool_cap(), sources_b, embed_b);
+    let req_b = arm_for(algo_b, k, engine.cfg_pool_cap(), sources_b, embed_b, gravity_b);
 
     let mut deltas: Vec<f64> = Vec::new();
     let mut sum_a = 0.0;
@@ -322,6 +335,7 @@ pub fn run(
     Ok(Report {
         sources_a,
         sources_b,
+        gravity_b,
         metric: metric.as_str(),
         pairs,
         readers: n,
