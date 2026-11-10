@@ -640,6 +640,35 @@ Four of the hundred gem ideas name the owner on a surface; they are filed refram
 carry an "editorial" label with no name behind it, and notes describe the work, never the preference —
 for the same reason as G0.
 
+## P1 — kindred as the estate's discovery donor (planned 2026-11-10, nothing implemented)
+
+Kindred is the estate's most capable discovery surface and its least shared one. The programme now
+carries the extraction as **Wave 3C** (`~/secondbrain/10-Projects/polaris-estate-programme.md`, queue
+row 17, `polaris-candidates`); this section is kindred's side of it. **No row here is implemented.** The
+point of writing it down first is that extraction is where a working recommender quietly becomes an
+abstraction nobody's ranking fits.
+
+The boundary is the estate's, not ours: *share nouns and interfaces, never databases or policies*;
+*kindred shares candidate generation only*; *no `product:` parameter* (ADR 0001's shape check). Kindred
+donates — it adopts nothing from the estate's ranking crates, because it owns no content and has no
+profile→score surface.
+
+| id | row | why | status |
+| --- | --- | --- | --- |
+| K1 | **Pool recall, measured** (= M1, below, and it blocks everything on this list) | extracting a pool whose ceiling nobody has measured standardises a guess, and Wave 3B.1's own rule forbids ranker work on a site without a baseline. Below ~60% the pool is the work and extraction waits; above ~80% the weights are the work and K3 moves up | **open — the first thing to do, one afternoon** |
+| K2 | **`docs/DISCOVERY-CONTRACT.md`**: the noun list — seed, candidate, source, signal, profile, floor, degradation, budget, answer, stamp — and which of them is data, which is policy, which is the caller's | one day, no code, and it is what stops the second implementation. A crate extracted *out of* a working engine is shaped by that engine; a crate extracted *against* a contract is shaped by the problem | **open, after K1** |
+| K3 | **Extract `polaris-candidates`**: pool sources + budget, `Signal` returning `Option` (absence named, never zero), declared profiles with Σw=1 validated, capped convex blends, soft floors, MMR over a pluggable similarity. Kindred is the reference adopter and adopts by **deletion** — `pool_for`, the blend and MMR move out and leave adapters | the only row that turns "discovery on every surface" into a dependency. Acceptance is strict: **byte-identical top-10 for 200 seeds** before and after, and the 177-check gate unchanged — an extraction that moves the ranking is an experiment, not an extraction | **open, after K2** |
+| K4 | **`discovery-index v1`**: the sidecar format as a *document* (magic, version, dims, `stamp = max(updated)@count`, entity rows, tag postings, optional vectors), with the three rules that matter — stale is a named warning and never a silent disable, builders are per site, readers are ~80 lines | kindred's `index-v1.json` (49 MB), `search.db` (583 MB), tag graph (12 MB) and `embeddings.bin` (193 MB) already are four instances of this pattern. Written down once, suki and stash-box can precompute without adopting our taxonomy | **open** |
+| K5 | **`polaris-eval`**: paired bootstrap, deterministic per-reader deltas, decision rule fixed before the data, `NO VERDICT` as a legal exit — ported to suki as its first consumer (suki's 200-case set already exists: nDCG@10 0.810, recall@50 0.995) | the estate's real bottleneck is evidence, not code: golden sets exist for darkhold only. A harness without a set is a number nobody acts on | **open** |
+| K6 | **Two surfaces, chosen because the nouns already match**: a discovery strip on suki's image page, and "next work / hidden gems like this" on darkhold's work page. Each ships with a golden set and a gate arm or it is not shipped | darkhold is the closest thing in the estate to kindred's own product; suki is the proof that the crate is not fanfiction-shaped | **open, last** |
+| K7 | **Prior announcement, opt-in** — `KINDRED_ANNOUNCE_PRIOR=1` adds `meta.prior {applied, share, cap}` and one page sentence; default silent; never a per-work contribution (differencing recovers the profile), never a URL knob (a reader could toggle and subtract), startup-only, logged at boot. Specified in `docs/SPEC.md` §6a | the owner asked for the *possibility* of announcing it, not the announcement. It is not scheduled: it needs both modes tested and gated in one commit, and nobody has asked for it on a surface | **specified, not built, not scheduled** |
+| K8 | **`gravity_dial = "off"`** declared in the capabilities document, and the route that would honour the estate's reader dial refuses **by name in code** | `polaris-gravity` is the *reader's* dial — a different noun that is designed to be visible and settable. Wiring it here by name-matching re-exposes the admin prior one legitimate feature at a time | **open — cheap, and it is insurance** |
+
+Two refusals recorded here so they are not re-proposed: **no shared recommender service** (a bug there is
+an estate outage; this mission forbids a network call on the request path) and **no shared index for
+kindred** (its entity model is ids + tags, not documents, and the programme appointed it the benchmark
+lab — a lab that adopts the incumbent cannot measure it).
+
 ## P1 — what the 2026-11-09 sweep actually changes (564 rows filed, 24 adopted there)
 
 The two sweeps (the owner's priority list, 300; an external 280) were deduplicated to 564 and filed

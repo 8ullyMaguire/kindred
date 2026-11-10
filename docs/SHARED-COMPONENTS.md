@@ -107,3 +107,25 @@ the new home; the consumer deletes its copy in the same commit, so there is neve
 moment with two implementations; and each consumer has a gate check that fails if it
 starts carrying its own copy again (a `grep -r` for the function name outside the
 crate is enough, and a grep that has been seen to fire).
+
+## 2026-11-10 — the reversal: kindred is the donor, not the consumer
+
+This document was written as a wish list of things kindred might adopt. The estate programme has since
+measured the direction of travel and it runs the other way: **kindred is the only site in the estate with
+a candidate generator, a signal contract where absence is named, soft floors, and an eval harness with a
+decision rule** — and five of six estate surfaces are not on any index at all.
+
+The extraction is planned, not started, and it lives in two places:
+
+- **`~/secondbrain/10-Projects/polaris-estate-programme.md` §Wave 3C** — queue row 17
+  (`polaris-candidates`), the donor table (what is portable, in lines, and why), the four artefacts
+  (`DISCOVERY-CONTRACT.md`, the crate, `discovery-index v1`, `polaris-eval`), the fit ranking across
+  darkhold / suki / stash-box / orbital, and the refusals.
+- **`docs/ROADMAP.md` §"kindred as the estate's discovery donor"** — kindred's rows K1–K8, with K1
+  (pool recall) blocking everything.
+
+Two things this changes here. First, the inventory above is not the priority: the highest-value shared
+artefact in kindred is not a crate kindred adopts, it is the **pool + floors + MMR + eval** kindred
+already runs. Second, the estate's `polaris-gravity` is a *different noun* from kindred's prior — a
+reader's dial, visible and settable, against an admin's taste that ships silent. Kindred declares
+`gravity_dial = "off"` (K8) so no future adopter wires one into the other by name-matching.

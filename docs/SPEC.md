@@ -103,84 +103,100 @@ Error shape: `{"error":{"code":"INVALID_SEED","message":"…"}}` with HTTP 400/4
 - Evidence per item, contribution = raw × weight.
 - `meta`: `{tune, weights, mirror, pool:{candidates, after_mmr}, degraded[], took_ms}`.
 
-## 6a. Owner gravity — the admin taste prior
+## 6a. The owner prior — applied silently, announceable on request
 
-The site has one operator and a stated editorial position: every discovery surface
-should lean toward that operator's taste, by an amount that is configurable and
-visible, and the measurement surfaces must not lean at all.
+The site has one operator and a stated editorial position: discovery surfaces lean toward that
+operator's taste. **How much is configurable and, since 2026-11-09, whether it is *announced* is a
+separate, startup-only decision whose default is silence** (owner: "nothing should expose admin taste
+or let users know about it, only docs").
 
-**Who.** The owner is the AO3 handle `Leather_Release_9057` (13 works in the
-mirror). The taste profile is the single row in the state DB's `profiles` table
-(`name = leather_release_9057`), with its tag weights in `profile_tags_v2`.
+A prior that is *legible* by default is a rigged recommendation presented as an objective one — that
+was the 2026-11-08 position and it was wrong for this product. A prior that cannot be announced at all
+is a prior nobody can audit. So both are supported, and the default is the quiet one.
 
-**What.** A signal named `owner_taste`, scored per candidate as the evidence-
-weighted mean of the owner profile's tag weights over the candidate's tags:
+**Who.** The owner is the AO3 handle `Leather_Release_9057` (13 works in the mirror). The taste
+profile is the single row in the state DB's `profiles` table (`name = leather_release_9057`), with its
+tag weights in `profile_tags_v2`.
+
+**What.** A signal named `owner_taste`, scored per candidate as the evidence-weighted mean of the
+owner profile's tag weights over the candidate's tags:
 
 ```
 owner_taste(c) = Σ_{t ∈ tags(c)} w_t · e_t  /  Σ_{t ∈ tags(c)} e_t
 ```
 
-where `w_t` is the profile weight and `e_t` its evidence (works behind that tag).
-A tag with no evidence contributes weight 0, so a 1-work tag cannot outvote a
-20-work tag. Candidates sharing no profile tag score 0 rather than being dropped —
-gravity is a pull, not a filter.
+where `w_t` is the profile weight and `e_t` its evidence (works behind that tag). A tag with no
+evidence contributes weight 0, so a 1-work tag cannot outvote a 20-work tag. Candidates sharing no
+profile tag score 0 rather than being dropped — the prior is a pull, not a filter.
 
-**How much.** `gravity` g ∈ [0, 1] is the coefficient of `owner_taste` in the
-active weight spec, i.e. the algorithm is `spec' = spec with owner_taste = g`.
+**How much.** `g ∈ [0, 0.30]` is the coefficient in the active weight spec (`spec' = spec with
+owner_taste = g`), configured by `KINDRED_GRAVITY` (default `0.12`) and per surface
+(`KINDRED_GRAVITY_WORKS`, `KINDRED_GRAVITY_HOME`, …). There is **no request parameter**: `&gravity=`
+is ignored and not echoed (it was removed in `b48da64`), because a request-scoped switch would let a
+reader turn disclosure on and off and subtract the two answers.
 
-- Configured by `KINDRED_GRAVITY` (default `0.12`), overridable per surface
-  (`KINDRED_GRAVITY_WORKS`, `KINDRED_GRAVITY_HOME`, …), and per request
-  (`&gravity=0.25`, `&gravity=0` to see the neutral ranking).
-- **Capped at 0.30.** Above that the prior stops being a lean and starts being the
-  ranking; the cap is enforced in config parsing, not in the UI.
-- `g = 0` is a supported, tested configuration: the site must work as a neutral
-  recommender.
+- **Capped at 0.30**, enforced in config parsing. Above that it stops being a lean and becomes the
+  ranking.
+- `g = 0` is a supported, tested configuration: the site must work as a neutral recommender.
 
-**Where it applies.** Discovery surfaces only: `/recommend`, `/works/{id}`,
-`/underrated`, `/surprise`, `/path`, `/feed/*`, `/neighbours` (as a tie-break
-only), and the home feed.
+**Where it applies.** Discovery surfaces only: `/recommend`, `/works/{id}`, `/underrated`, `/surprise`,
+`/path`, `/feed/*`, `/neighbours` (as a tie-break only), the home feed, and the four recommend call
+sites in `pages_extra.rs`.
 
-**Where it must NOT apply.** `/eval`, `/rank/{id}`, `/leaderboard`, `/mirror`,
-`/api/v1/arena/*`, and the arena's candidate pairing. These measure or report; a
-prior inside them makes the site grade its own homework. They force `g = 0` even
-when the environment sets one, and say so in `meta`.
+**Where it must NOT apply.** `/eval`, `/rank/{id}`, `/leaderboard`, `/mirror`, `/api/v1/arena/*`, and the
+arena's candidate pairing. These measure or report; a prior inside them makes the site grade its own
+homework. They force `g = 0` even when the environment sets one.
 
-**It must be legible, not implicit.** Every response from a surface where gravity
-applies carries:
+**Silence — the shipped default.** Nothing on a ranked surface names the prior: no `meta` field, no page
+sentence, no URL knob, no `components` or `evidence` entry, no health field. What remains is:
+
+- one `tracing::debug!` line per ranking, readable by the operator in the journal;
+- `docs/` (this section), which is the only place the mechanism is described;
+- the eval surface, which reports whether the prior was applied *to its own measurement* — it is a
+  measurement surface, not a ranked answer.
+
+Three guards make that a property rather than a promise:
+
+| guard | what it proves |
+|---|---|
+| `scripts/gate.sh` G0 arms (5) | a ranked answer names none of *gravity*, *owner*, *taste*; `&gravity=` is ignored; the cap above 0.30 is a startup error |
+| `tests/engine_test.rs::the_prior_moves_the_order` | the order differs at `g=0` and `g=0.30` **and** the serialised answer contains none of those three words — the prior is real and unnamed in one test |
+| `meta.degraded` naming | when the profile is missing or below the evidence gate, the ranking runs neutral and the *degradation* is named (absence of a signal is never a silent zero) |
+
+**The prior is gated on evidence, not on a coefficient.** `g` is forced to 0 until the profile has
+**≥ 100 tags carrying non-zero evidence from ≥ 20 works**. Without that gate `owner_taste(c) = Σw·e/Σe`
+is 0/0 for every candidate and the feature ships as a coefficient that multiplies nothing. The gate was
+the precondition and it is met: `build-profile` derives the profile from the owner's own reading list
+(a calibre export of 218 rated works plus the public "people who enjoyed X also enjoyed Y" posts),
+matched into the mirror by title — **161 works matched from 291 offered, 2,581 tags, all with non-zero
+evidence**, in a sidecar (`~/.cache/kindred-rs/owner-profile.json`) rebuilt offline. The request path
+only reads it; the build prints `offered` beside `works` so the match rate is checkable rather than
+implied.
+
+**Announcement — opt-in, summary only, startup only.** `KINDRED_ANNOUNCE_PRIOR=1` is the only way to
+make the prior visible. It is a boot-time decision, logged (`prior: silent` / `prior: announced`), and
+when on it adds exactly:
 
 ```json
-"gravity": { "profile": "leather_release_9057", "weight": 0.12, "tags": 35,
-             "evidence_works": 3, "applied": true }
+"prior": { "applied": true, "share": 0.12, "cap": 0.30 }
 ```
 
-- Profile missing or empty → `"applied": false, "reason": "no owner profile"`, and
-  the ranking runs neutral. Never a silent zero, never a fabricated prior.
-- The HTML surfaces say it in words where a reader will see it ("ranked with a
-  lean toward the site owner's taste — turn it off"), because a prior that is
-  invisible is a rigged recommendation presented as an objective one.
+plus one sentence on the HTML surfaces ("ranked partly by the operator's taste"). It must never carry
+the profile name, the tag list, a per-work contribution, or a per-work score — two requests differing by
+one candidate would recover the profile's weights by subtraction, and that is the policy itself. A
+summary is a fact about the ranking; a contribution is the profile.
 
-**The prior is gated on evidence, not on a coefficient.** `g` is forced to 0 — and
-the response says so in `meta.gravity {applied:false, reason:"profile below
-threshold"}` — until the profile has **≥ 100 tags carrying non-zero evidence from
-≥ 20 works**. Without that gate, `owner_taste(c) = Σw·e/Σe` is 0/0 for every candidate
-and the feature ships as a coefficient that multiplies nothing.
+**Status.** Silence is shipped and gated (`b48da64`, 2026-11-09). Announcement is **specified and not
+built**: it is not a roadmap row because nobody has asked for it on a surface, and it must not be built
+half-way. When it is built, both modes get a test and a gate arm in the same commit — a flag with one
+tested branch is a flag that ships broken.
 
-**The gate was the precondition, and it is now met.** Until 2026-11-08 the profile held 35
-tags from 3 works, **every one with `evidence = 0`**, so the effective value was g = 0
-whatever `KINDRED_GRAVITY` said. `build-profile` now derives the profile from the owner's own
-reading list — a calibre export of 218 rated works and the public "people who enjoyed X also
-enjoyed Y" posts — matched into the mirror by title: **161 works matched from 291 offered,
-2,581 tags all with non-zero evidence**. That clears the gate by a wide margin, so the prior
-is live at the configured 0.12 and every response says so (`meta.gravity.applied = true`,
-with the tag and work counts).
-
-The profile is a sidecar (`~/.cache/kindred-rs/owner-profile.json`), rebuilt offline; the
-request path only reads it. A work that does not match is not counted, and the build prints
-`offered` beside `works` so the match rate is checkable rather than implied.
-
-**Interaction with reader feedback (later).** Owner gravity is the prior for
-anonymous readers. A reader with their own profile gets their own gravity instead;
-the two never multiply. One profile shapes a ranking, never two.
+**Interaction with reader feedback (later).** The owner prior is for anonymous readers. A reader with
+their own profile gets their own preference instead; the two never multiply. One profile shapes a
+ranking, never two. The estate's `polaris-gravity` is the *reader's* dial and is a different noun: it
+narrows the reader's own value and is designed to be visible and settable. Kindred declares
+`gravity_dial = "off"` in its capabilities and its route refuses by name in code, because a
+reader-facing dial wired into an admin prior re-exposes exactly what was removed.
 
 ## 6b. Caching, limits and logs — what exists, and what measures it
 
@@ -388,8 +404,10 @@ because "the same bytes" now has a second axis.
 4. Pages render with zero console errors and the AO3 classes present (asserted by
    a DOM check in the deploy gate).
 5. Memory RSS < 256 MB after the index loads.
-6. `KINDRED_GRAVITY=0` and `KINDRED_GRAVITY=0.3` both serve, both name the value in
-   `meta.gravity`, and `/eval` reports `applied:false` in both cases.
+6. `KINDRED_GRAVITY=0` and `KINDRED_GRAVITY=0.3` both serve, neither names the prior anywhere
+   (§6a, silence), and the order differs between them — asserted by
+   `tests/engine_test.rs::the_prior_moves_the_order` plus the five G0 gate arms, because a
+   requirement to name the value would now be a requirement to break silence.
 7. The archived Go route is not part of the production path; the port owns 8009.
 8. **A visitor with no seed** reaches a work they open from `/` in one click, and the
    landing page says *in a sentence* why each work is there. **Met, and asserted.** `/`
