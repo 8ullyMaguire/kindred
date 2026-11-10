@@ -64,7 +64,12 @@ def established(pid):
 
 
 def one():
-    """One connection, one request, one status code (or the error that replaced it)."""
+    """One connection, one request, one status code (or the error that replaced it), and how long.
+
+    The duration is what H7 needs: a bound that turns a dead process into ninety-six stalled
+    requests looks identical to a good one if only statuses are counted.
+    """
+    t0 = time.time()
     try:
         sock = socket.create_connection((host, port), timeout=15)
         sock.sendall(
@@ -73,9 +78,10 @@ def one():
         data = sock.recv(64)
         sock.close()
         parts = data.split(b" ")
-        return int(parts[1]) if len(parts) > 1 else 0
+        status = int(parts[1]) if len(parts) > 1 else 0
+        return status, time.time() - t0
     except Exception as exc:  # noqa: BLE001 - the error IS the measurement
-        return type(exc).__name__
+        return type(exc).__name__, time.time() - t0
 
 
 def health(timeout=5.0):
@@ -94,17 +100,42 @@ def health(timeout=5.0):
     return False
 
 
+def host_is_measurable():
+    """H7's latency arm on a host at load 64 measures the host, not the bound.
+
+    Same rule as scripts/gate-precheck.sh and the same escape: `KINDRED_GATE_FORCE=1`.
+    """
+    import os
+
+    cores = os.cpu_count() or 4
+    limit = float(os.environ.get("KINDRED_GATE_LOAD_MAX", cores * 4))
+    with open("/proc/loadavg") as fh:
+        load1 = float(fh.read().split()[0])
+    if os.environ.get("KINDRED_GATE_FORCE") == "1":
+        print(f"  ..   load {load1:.2f} on {cores} cores (forced: threshold {limit:.0f} ignored)")
+        return True
+    if load1 > limit:
+        print(f"  NO VERDICT (host busy: load {load1:.2f} > threshold {limit:.0f} on {cores} cores; "
+              f"KINDRED_GATE_FORCE=1 measures anyway)")
+        return False
+    print(f"  ..   load {load1:.2f} on {cores} cores (threshold {limit:.0f})")
+    return True
+
+
 def main():
     import threading
+
+    if not host_is_measurable():
+        return 2
 
     pid_before = listening_pid()
     results = []
     lock = threading.Lock()
 
     def run():
-        r = one()
+        status, elapsed = one()
         with lock:
-            results.append(r)
+            results.append((status, elapsed))
 
     threads = [threading.Thread(target=run) for _ in range(N)]
     t0 = time.time()
@@ -114,10 +145,23 @@ def main():
         t.join()
     wall = time.time() - t0
 
-    ok = sum(1 for r in results if r == 200)
-    refused = sum(1 for r in results if r == 503)
-    other = [r for r in results if r not in (200, 503)]
-    print(f"  burst: {N} connections, {wall:.1f}s, {ok} ok, {refused} refused (503), {len(other)} other {other[:4]}")
+    ok = [r for r in results if r[0] == 200]
+    refused = sum(1 for r in results if r[0] == 503)
+    other = [r for r in results if r[0] not in (200, 503)]
+    print(f"  burst: {N} connections, {wall:.1f}s, {len(ok)} ok, {refused} refused (503), "
+          f"{len(other)} other {[r[0] for r in other][:4]}")
+
+    # H7: admitted requests must FINISH. A timeout is an admitted request that did not answer, so it
+    # counts against the admission rate, not as a refusal.
+    admitted = len(ok) + len(other)
+    answered = len(ok)
+    rate = (answered / admitted) if admitted else 1.0
+    times = sorted(r[1] for r in ok)
+    p50 = times[len(times) // 2] if times else float("nan")
+    print(f"  admitted: {admitted}, answered: {answered} ({rate:.0%}), p50 {p50:.2f}s")
+    h7 = admitted > 0 and rate >= 0.90 and p50 <= 5.0
+    print(f"  (h7) admitted requests finish (>=90% answered, p50 <= 5 s): "
+          f"{'PASS' if h7 else 'FAIL'} ({rate:.0%}, p50 {p50:.2f}s)")
 
     a = health(5.0)
     print(f"  (a) health within 5 s: {'PASS' if a else 'FAIL'}")
@@ -137,7 +181,7 @@ def main():
     d = refused > 0
     print(f"  (d) the bound refused something: {'PASS' if d else 'FAIL'} ({refused})")
 
-    verdict = "BURST PASS" if (a and b and c and d) else "BURST FAIL"
+    verdict = "BURST PASS" if (a and b and c and d and h7) else "BURST FAIL"
     print(f"  {verdict}")
     return 0 if verdict.endswith("PASS") else 1
 

@@ -86,6 +86,14 @@ pub fn router(state: SharedState) -> Router {
         .layer(TraceLayer::new_for_http())
         // Outermost, so a refused request costs a permit check and an envelope — not compression,
         // not security headers, not a handler.
+        // Inside the first door: a request that got through can still be refused here, and that is the
+        // point — 96 cheap permits do not justify 96 pool builds.
+        .layer(middleware::from_fn_with_state(
+            std::sync::Arc::new(tokio::sync::Semaphore::new(max_cold_from_env())),
+            cold_bound,
+        ))
+        // Outermost of the two, so a flood is stopped for the price of one permit check before it can
+        // occupy any pool-build slot at all.
         .layer(middleware::from_fn_with_state(
             std::sync::Arc::new(tokio::sync::Semaphore::new(max_concurrency_from_env())),
             concurrency_bound,
@@ -116,6 +124,66 @@ fn max_concurrency_from_env() -> usize {
             }
         },
         Err(_) => DEFAULT_MAX_CONCURRENCY,
+    }
+}
+
+/// Routes that build a candidate pool on a cache miss — `engine::recommend`'s `pool_built` branch.
+///
+/// Every one of them costs a full pool build rather than arithmetic: a cold work page was measured at
+/// 25 s and a cold `/recommend` at up to 400 s on a loaded host. ROADMAP H7 measured what that means
+/// under the first bound: of 96 admitted requests in the 2026-11-10 burst, **none answered inside 15 s**,
+/// because 96 concurrent pool builds on six cores is 96 requests queueing behind each other.
+const POOL_PATHS: &[&str] = &[
+    "/api/v1/recommend",
+    "/api/v1/rerank",
+    "/api/v1/strict",
+    "/recommend",
+    "/works/",
+    "/work/",
+    "/path/",
+    "/feed/seed",
+    "/disagree",
+];
+
+fn builds_a_pool(path: &str) -> bool {
+    POOL_PATHS.iter().any(|p| path.starts_with(p))
+}
+
+/// How many pool builds may run at once. `available_parallelism()` on the theory that a build is CPU
+/// and disk, not IO: admitting more than the cores just lengthens every wait. `KINDRED_MAX_COLD`
+/// overrides it.
+fn max_cold_from_env() -> usize {
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    match std::env::var("KINDRED_MAX_COLD") {
+        Ok(v) => match v.trim().parse::<usize>() {
+            Ok(n) if n > 0 => n,
+            _ => {
+                tracing::warn!(value = %v, default = cores, "KINDRED_MAX_COLD unusable; using the core count");
+                cores
+            }
+        },
+        Err(_) => cores,
+    }
+}
+
+/// The second door: cheap requests pass, pool builds are limited to the cores.
+async fn cold_bound(
+    State(sem): State<std::sync::Arc<tokio::sync::Semaphore>>,
+    req: axum::extract::Request,
+    next: Next,
+) -> Response {
+    if !builds_a_pool(req.uri().path()) {
+        return next.run(req).await;
+    }
+    match sem.clone().try_acquire_owned() {
+        Ok(_permit) => next.run(req).await,
+        Err(_) => {
+            tracing::warn!(path = %req.uri().path(), "pool-build bound reached; refusing a cold request");
+            AppError::Unavailable(
+                "too many cold requests at once (each needs a candidate pool); retry shortly".into(),
+            )
+            .into_response()
+        }
     }
 }
 
@@ -1541,6 +1609,62 @@ mod door_tests {
         // And the patient is still visible while the ward is full.
         let (sh, _) = http_get(addr, "/api/v1/health").await;
         assert_eq!(sh, 200, "health is exempt: a monitor must see the service during a flood");
+    }
+
+
+    fn cold_app(limit: usize, hold: Duration) -> Router {
+        let general = std::sync::Arc::new(tokio::sync::Semaphore::new(64));
+        let cold = std::sync::Arc::new(tokio::sync::Semaphore::new(limit));
+        Router::new()
+            .route(
+                "/recommend",
+                get(move || async move {
+                    tokio::time::sleep(hold).await;
+                    Json(json!({"ok": true}))
+                }),
+            )
+            .route(
+                "/search",
+                get(|| async { Json(json!({"ok": true})) }),
+            )
+            .layer(middleware::from_fn_with_state(general, concurrency_bound))
+            .layer(middleware::from_fn_with_state(cold, cold_bound))
+    }
+
+    /// H7's arm: two pool-building requests at once with room for one. The second must be refused with
+    /// the envelope, not queued behind a build that takes a quarter of a minute. Without `cold_bound`
+    /// both answer 200, so this cannot pass on a build missing the layer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_second_pool_build_is_refused_even_when_the_door_is_open() {
+        let app = cold_app(1, Duration::from_millis(400));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+
+        let a = tokio::spawn(http_get(addr, "/recommend"));
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let b = tokio::spawn(http_get(addr, "/recommend"));
+        let (sa, _) = a.await.expect("a");
+        let (sb, body) = b.await.expect("b");
+
+        assert_eq!(sa, 200, "the first pool build must be served");
+        assert_eq!(sb, 503, "the second must be refused: body={body}");
+        assert!(body.contains("UNAVAILABLE"), "the refusal must be the envelope: {body}");
+    }
+
+    /// And a cheap route must not be collateral damage: the bound is on pool builds, not on the site.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_cheap_route_still_answers_while_the_pool_builds_are_full() {
+        let app = cold_app(1, Duration::from_millis(400));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+
+        let held = tokio::spawn(http_get(addr, "/recommend"));
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let (s, _) = http_get(addr, "/search").await;
+        assert_eq!(s, 200, "search does not build a pool and must not be refused for one");
+        let _ = held.await;
     }
 
     /// A bound that never opens again is a bound that becomes an outage. The permit must be released
