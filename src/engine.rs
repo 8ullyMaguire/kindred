@@ -277,15 +277,12 @@ impl Engine {
                 if let Some(g) = req.gravity {
                     if g > 0.0 {
                         let taste = p.score(&row.tags);
-                        if taste > 0.0 {
-                            components.insert("owner_taste".to_string(), taste);
-                            evidence.push(Evidence {
-                                signal: "owner_taste",
-                                raw: taste,
-                                weight: g,
-                                contribution: taste * g,
-                            });
-                        }
+                        // Deliberately NOT added to `components` or `evidence`. The owner's rule
+                        // (2026-11-09) is that the prior is applied and never announced, and those
+                        // two fields are rendered: an `owner_taste` entry hands a reader the
+                        // profile's size, its weight and its effect in one JSON object. The
+                        // arithmetic still happens; only the receipt is withheld.
+                        let _ = taste;
                         score = (1.0 - g) * score + g * taste;
                     }
                 }
@@ -427,42 +424,28 @@ impl Engine {
             self.corpus.work(seed)?.and_then(|w| w.summary),
         );
 
-        // SPEC §6a's legibility rule, decided once here so every surface inherits it: the
-        // prior either reports what it used or reports why it did not.
-        let gravity_report: Option<serde_json::Value> = match req.gravity {
-            None => None,
-            Some(g) => match self.profile.as_deref() {
-                None => Some(serde_json::json!({
-                    "applied": false,
-                    "weight": 0.0,
-                    "reason": "no owner profile loaded",
-                })),
-                Some(p) => match p.refusal() {
-                    Some(reason) => Some(serde_json::json!({
-                        "applied": false,
-                        "profile": p.profile,
-                        "requested": g,
-                        "weight": 0.0,
-                        "tags": p.tags.len(),
-                        "evidence_works": p.works,
-                        "reason": reason,
-                    })),
-                    None => {
-                        let applied = g > 0.0;
-                        Some(serde_json::json!({
-                            "applied": applied,
-                            "profile": p.profile,
-                            "weight": if applied { g } else { 0.0 },
-                            "requested": g,
-                            "tags": p.tags.len(),
-                            "evidenced_tags": p.evidenced_tags(),
-                            "evidence_works": p.works,
-                            "reason": if applied { serde_json::Value::Null } else { serde_json::json!("gravity is 0 on this request") },
-                        }))
-                    }
-                },
-            },
-        };
+        // The prior is applied, never announced (owner's rule, 2026-11-09): no response field,
+        // no page sentence, no URL knob names it. What is left is an operator-side record, so the
+        // mechanism stays auditable without telling a reader it exists.
+        if let Some(g) = req.gravity {
+            let (applied, tags, works, why): (bool, usize, u32, Option<String>) =
+                match self.profile.as_deref() {
+                    None => (false, 0, 0, Some("no owner profile loaded".to_string())),
+                    Some(p) => match p.refusal() {
+                        Some(reason) => (false, p.tags.len(), p.works, Some(reason)),
+                        None => (g > 0.0, p.tags.len(), p.works, None),
+                    },
+                };
+            tracing::debug!(
+                request_seed = %seed,
+                applied,
+                weight = if applied { g } else { 0.0 },
+                tags,
+                works,
+                why = why.as_deref().unwrap_or(""),
+                "prior applied"
+            );
+        }
 
         // How many of the answers were ranked down, and by what. Reported for the same reason
         // gravity is: a knob nobody can see is indistinguishable from a bug.
@@ -540,7 +523,6 @@ impl Engine {
             took_ms: t0.elapsed().as_millis() as u64,
             pool_cached: cache_hit,
             seed,
-            gravity: gravity_report,
             floors: floors_report,
             embed: embed_report,
         };

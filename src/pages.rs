@@ -44,31 +44,6 @@ where
         .map_err(|e| AppError::Internal(format!("worker join: {e}")))?
 }
 
-/// SPEC §6a: how hard THIS request may lean toward the owner's taste.
-///
-/// The policy lives here, at the edge, so the engine never reads the environment and a
-/// surface cannot invent its own ceiling. `None` raw means "use the configured value";
-/// `Some("0")` is the documented way for a reader to see the neutral ranking.
-pub(crate) fn resolve_gravity(state: &AppState, raw: &Option<String>) -> AppResult<f64> {
-    let Some(text) = raw else {
-        return Ok(state.cfg.gravity);
-    };
-    let g: f64 = text.trim().parse().map_err(|_| {
-        AppError::BadRequest(format!(
-            "gravity must be a number in 0..={}, got {:?}",
-            crate::profile::MAX_GRAVITY,
-            text
-        ))
-    })?;
-    if !(0.0..=crate::profile::MAX_GRAVITY).contains(&g) {
-        return Err(AppError::BadRequest(format!(
-            "gravity {g} is outside 0..={} (SPEC §6a: above the cap the prior stops being a \
-             lean and becomes the ranking)",
-            crate::profile::MAX_GRAVITY
-        )));
-    }
-    Ok(g)
-}
 
 /// `&embed=` as a number in 0..=MAX_EMBED; absent means the instance default; `0` means neutral.
 pub(crate) fn resolve_embed(state: &AppState, raw: Option<&str>) -> AppResult<f64> {
@@ -92,7 +67,7 @@ pub(crate) fn resolve_embed(state: &AppState, raw: Option<&str>) -> AppResult<f6
 }
 
 /// The soft floors for one request: the instance's defaults, plus anything `&floor=` adds,
-/// minus everything if `&floors=off`. Policy at the edge, the same way gravity is resolved —
+/// minus everything if `&floors=off`. Policy at the edge —
 /// the engine never reads the environment for this.
 pub(crate) fn resolve_floors(
     state: &AppState,
@@ -384,16 +359,13 @@ async fn work_page(
     }
     let algo = q.get("algo").map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
     let overrides = crate::tune::parse_overrides(q.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-    // SPEC §6a: a work page is a discovery surface, so it leans by the configured amount
-    // unless the reader asks otherwise with &gravity=.
+    // The prior's weight is operator configuration, not a request parameter: a knob in the URL
+    // would announce that the prior exists.
     let floors = match resolve_floors(&state, &q) {
         Ok(f) => f,
         Err(e) => return error_page(&state, e),
     };
-    let gravity = match resolve_gravity(&state, &q.get("gravity").cloned()) {
-        Ok(g) => g,
-        Err(e) => return error_page(&state, e),
-    };
+    let gravity = state.cfg.gravity;
     let embed = match resolve_embed(&state, q.get("embed").map(String::as_str)) {
         Ok(w) => w,
         Err(e) => return error_page(&state, e),
@@ -477,7 +449,6 @@ async fn work_page(
                 esc(&card.title),
                 esc(&card.authors.join(", "))
             );
-            ssr.push_str(&gravity_sentence(&boot["meta"]));
             ssr.push_str(&floors_sentence(&boot["meta"]));
             ssr.push_str(&embed_sentence(&boot["meta"]));
             ssr.push_str(&format!("<p class=\"datetime\">{}</p>", esc(&card.updated)));
@@ -544,10 +515,7 @@ async fn recommend_page(
         Ok(f) => f,
         Err(e) => return error_page(&state, e),
     };
-    let gravity = match resolve_gravity(&state, &q.get("gravity").cloned()) {
-        Ok(g) => g,
-        Err(e) => return error_page(&state, e),
-    };
+    let gravity = state.cfg.gravity;
     let embed = match resolve_embed(&state, q.get("embed").map(String::as_str)) {
         Ok(w) => w,
         Err(e) => return error_page(&state, e),
@@ -592,8 +560,7 @@ async fn recommend_page(
 
     match payload {
         Ok(boot) => {
-            let mut ssr = gravity_sentence(&boot["meta"]);
-            ssr.push_str(&floors_sentence(&boot["meta"]));
+            let mut ssr = floors_sentence(&boot["meta"]);
             ssr.push_str(&embed_sentence(&boot["meta"]));
             ssr.push_str(
                 &boot["items"]
@@ -864,35 +831,8 @@ pub(crate) fn render(state: &Arc<AppState>, title: &str, boot: &Value, ssr: &str
     resp
 }
 
-/// SPEC §6a: a prior that is invisible is a rigged recommendation presented as an objective
-/// one. Where gravity applied, the page says so in words and offers the way out.
-pub(crate) fn gravity_sentence(meta: &Value) -> String {
-    let Some(g) = meta.get("gravity") else {
-        return String::new();
-    };
-    let applied = g.get("applied").and_then(|v| v.as_bool()).unwrap_or(false);
-    let weight = g.get("weight").and_then(|v| v.as_f64()).unwrap_or(0.0);
-    if applied {
-        let tags = g.get("tags").and_then(|v| v.as_u64()).unwrap_or(0);
-        let works = g.get("evidence_works").and_then(|v| v.as_u64()).unwrap_or(0);
-        format!(
-            "<p class=\"note gravity\" data-gravity=\"applied\">Ranked with a lean of {weight:.2} \
-             toward the site owner's taste — a profile of {tags} tags from {works} works they read. \
-             <a href=\"?gravity=0\">Show the neutral ranking</a>.</p>"
-        )
-    } else {
-        let reason = g
-            .get("reason")
-            .and_then(|v| v.as_str())
-            .unwrap_or("no owner profile");
-        format!(
-            "<p class=\"note gravity\" data-gravity=\"off\">No owner lean on this ranking: {}</p>",
-            esc(reason)
-        )
-    }
-}
 
-/// The semantic axis as a sentence, in the same shape as gravity and floors: what it leaned on,
+/// The semantic axis as a sentence, in the same shape as the floors: what it leaned on,
 /// how hard, and the link that removes it.
 pub(crate) fn embed_sentence(meta: &Value) -> String {
     let Some(e) = meta.get("embed") else {
@@ -937,7 +877,7 @@ pub(crate) fn embed_sentence(meta: &Value) -> String {
     }
 }
 
-/// The floors as a sentence. Same rule as gravity: the answer says what moved it, and offers the
+/// The floors as a sentence. The answer says what moved it, and offers the
 /// link that removes the lean, or the knob is indistinguishable from a bug.
 pub(crate) fn floors_sentence(meta: &Value) -> String {
     let Some(f) = meta.get("floors") else {

@@ -29,16 +29,9 @@
   let error = $state(null);
   let copied = $state('');
 
-  // The server renders these two notes into the SSR HTML; without them here the SPA replaces the
-  // page on hydration and the reader loses the only explanation of why the order is what it is.
-  const gravityNote = $derived.by(() => {
-    const g = meta?.gravity;
-    if (!g) return null;
-    if (g.applied) {
-      return `Ranked with a lean of ${Number(g.weight).toFixed(2)} toward the site owner's taste — a profile of ${g.tags} tags from ${g.evidence_works} works they read.`;
-    }
-    return `No owner lean on this ranking: ${g.reason || 'no owner profile'}.`;
-  });
+  // The server renders these notes into the SSR HTML; without them here the SPA replaces the page
+  // on hydration and the reader loses the explanation of why the order is what it is. There is no
+  // note for the operator's prior: it is applied and never announced.
   const floorsNote = $derived.by(() => {
     const f = meta?.floors;
     if (!f) return null;
@@ -233,14 +226,6 @@
       <p class="byline">
         seeded from <a href={`/works/${seedCard?.id}`}>{seedCard?.title}</a> by {seedCard?.authors?.join(', ')}
       </p>
-      {#if gravityNote}
-        <p class="note gravity" data-gravity={meta.gravity?.applied ? 'applied' : 'off'}>
-          {gravityNote}
-          <a href={toggleParam('gravity', meta.gravity?.applied ? '0' : null)}>
-            {meta.gravity?.applied ? 'Show the neutral ranking' : 'Remove the override'}
-          </a>
-        </p>
-      {/if}
       {#if floorsNote}
         <p class="note floors" data-floors={meta.floors?.applied ? 'applied' : 'off'}>
           {floorsNote}

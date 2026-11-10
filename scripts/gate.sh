@@ -908,54 +908,44 @@ else
   bad "VOTE: bad verdict answered $badv, self-comparison answered $samev"
 fi
 
-# F1/F2/F4: owner gravity. The prior must (a) report itself on every ranked answer, (b) move
-# the ranking when it says it applies, (c) refuse a weight above the cap, and (d) be visible in
-# words on the HTML. A prior that is invisible is a rigged recommendation.
-gr=$(curl -s --max-time 300 "$BASE/api/v1/recommend?seed=ao3_work:30788489&n=8")
-g0=$(curl -s --max-time 300 "$BASE/api/v1/recommend?seed=ao3_work:30788489&n=8&gravity=0")
-printf '%s' "$gr" > /tmp/gate_grav.json
-python3 - <<'PY' || bad "F1/F4: meta.gravity is missing or does not describe what it used"
+# G0 (owner's rule, 2026-11-09): the prior is applied and never announced. No response field, no
+# page sentence, no URL knob. These arms are the negative — they fail the moment the site starts
+# telling a reader that it leans.
+gn=$(curl -s --max-time 300 "$BASE/api/v1/recommend?seed=ao3_work:30788489&n=8")
+printf '%s' "$gn" > /tmp/gate_grav.json
+python3 - <<'PY' || bad "G0: a ranked answer still discloses the prior"
 import json
 d = json.load(open("/tmp/gate_grav.json"))
-g = d["meta"].get("gravity")
-assert g, "no meta.gravity on a ranked answer"
-assert g["applied"] is True, f"the profile clears the gate but gravity reports {g}"
-assert 0.0 < g["weight"] <= 0.30, f"weight {g['weight']} outside the SPEC 6a range"
-assert g["evidenced_tags"] >= 100 and g["evidence_works"] >= 20, f"below the gate but applied: {g}"
-print(f"F1: gravity applied at {g['weight']} from {g['evidenced_tags']} tags / {g['evidence_works']} works")
+raw = json.dumps(d).lower()
+for w in ("gravity", "\"taste\"", "owner", "lean of"):
+    assert w not in raw, f"the response carries {w!r}"
+print("G0: no field on a ranked answer names the prior")
 PY
-gb=$(curl -s --max-time 300 "$BASE/api/v1/recommend?seed=ao3_work:30788489&n=8&gravity=0")
-if printf '%s' "$gb" | grep -q '"applied":false'; then
-  ok "F2: &gravity=0 reports the neutral ranking rather than leaning silently"
+page=$(curl -s --max-time 200 "$BASE/recommend?seed=ao3_work:30788489")
+if printf '%s' "$page" | grep -qE 'data-gravity|owner.s taste|neutral ranking|gravity='; then
+  bad "G0: the recommend page still describes the prior"
 else
-  bad "F2: &gravity=0 did not report applied:false"
+  ok "G0: the recommend page describes the works, not the prior"
 fi
-if [ "$(printf '%s' "$gr" | python3 -c 'import sys,json;print(" ".join(str(i["id"]) for i in json.load(sys.stdin)["items"]))')" != \
-     "$(printf '%s' "$gb" | python3 -c 'import sys,json;print(" ".join(str(i["id"]) for i in json.load(sys.stdin)["items"]))')" ]; then
-  ok "F1: the prior changes the ranking it claims to change"
+if curl -s --max-time 300 "$BASE/api/v1/recommend?seed=ao3_work:30788489&gravity=0" | grep -qi gravity; then
+  bad "G0: &gravity= is still honoured or echoed"
 else
-  bad "F1: g=0.12 and g=0 returned the same ordering — the prior multiplies nothing"
+  ok "G0: &gravity= is not a knob any more — ignored, and not echoed"
 fi
-cap=$(curl -s -o /tmp/gate_grav_cap.json -w '%{http_code}' --max-time "$SLOW" "$BASE/api/v1/recommend?seed=ao3_work:30788489&gravity=0.5")
-if [ "$cap" = "400" ] && grep -q "outside 0" /tmp/gate_grav_cap.json; then
-  ok "F2: gravity above the 0.30 cap is refused by name, not clamped"
+# The prior still moves the order: proved in cargo test, where no reader can read it, because a
+# knob nobody can see must still be a knob that works.
+if grep -q "fn the_prior_moves_the_order" tests/engine_test.rs; then
+  ok "G0: the order-level proof lives in cargo test, not in a response field"
 else
-  bad "F2: gravity=0.5 answered $cap instead of a named 400"
+  bad "G0: nothing proves the prior still moves the order"
 fi
-if curl -s --max-time 200 "$BASE/recommend?seed=ao3_work:30788489" | grep -q 'data-gravity="applied"'; then
-  ok "F4: the HTML says the ranking leans, and offers the neutral view"
-else
-  bad "F4: the recommend page does not say gravity applied"
-fi
-# The cap is enforced in config parsing too: an operator who sets 0.5 must not be told "fine".
-# The output goes to a file first: `... | grep -q` under `pipefail` reports 141 (SIGPIPE) when
-# grep exits on the first match, which reads as a failure of the thing being tested.
+# A weight above the cap stays a startup error: that is the operator's mistake, not a reader's.
 KINDRED_GRAVITY=0.5 timeout 30 /usr/local/bin/kindred-rs serve --listen 127.0.0.1:8099 \
   > /tmp/gate_grav_start.txt 2>&1 || true
 if grep -q "gravity must be within" /tmp/gate_grav_start.txt; then
-  ok "F2: KINDRED_GRAVITY above the cap is a startup error"
+  ok "G0: KINDRED_GRAVITY above the cap is a startup error"
 else
-  bad "F2: KINDRED_GRAVITY=0.5 did not fail at startup with a named reason"
+  bad "G0: KINDRED_GRAVITY=0.5 did not fail at startup with a named reason"
 fi
 
 # F6: the A/B compares two held-out dumps with the same paired bootstrap as the promotion gate,

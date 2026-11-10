@@ -203,3 +203,47 @@ fn an_embed_lean_without_a_sidecar_says_why_and_changes_nothing() {
     };
     assert_eq!(ids(&plain), ids(&leaned));
 }
+
+#[test]
+fn the_prior_moves_the_order() {
+    let (engine, _cfg) = setup("gravity-order");
+    // A profile that clears the gate: 40 works, nine evidenced tags. Every corpus tag gets a
+    // weight, so the prior can vote on any candidate — the fixture decides *which* works win.
+    // ≥ MIN_EVIDENCED_TAGS (120) so the profile clears the gate; the fixture corpus only has nine
+    // tag ids, and the extras simply never appear on a candidate.
+    let tags: Vec<serde_json::Value> = (1i64..=120)
+        .map(|t| serde_json::json!({"id": t, "name": format!("t{t}"), "weight": 1.0, "evidence": 5}))
+        .collect();
+    let doc = serde_json::json!({
+        "profile": "fixture", "built_at": "2026-11-09", "mirror": "fixture",
+        "works": 40, "offered": 40, "tags": tags,
+    });
+    let path = std::path::PathBuf::from("target/fixtures/owner-gravity.json");
+    std::fs::create_dir_all("target/fixtures").unwrap();
+    std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let prof = kindred_rs::profile::OwnerProfile::load(&path).unwrap();
+    assert!(prof.clears_gate(), "fixture profile does not clear the gate");
+    let engine = engine.with_profile(Some(std::sync::Arc::new(prof)));
+
+    let ids = |r: &kindred_rs::model::RecResponse| -> Vec<i64> {
+        r.items.iter().map(|i| i.card.id).collect()
+    };
+    let neutral = engine
+        .recommend(1, &RecReq::new(6, 100, "full".into()).with_gravity(Some(0.0)))
+        .unwrap();
+    let leaned = engine
+        .recommend(1, &RecReq::new(6, 100, "full".into()).with_gravity(Some(0.30)))
+        .unwrap();
+
+    assert_ne!(
+        ids(&neutral),
+        ids(&leaned),
+        "the prior is applied at 0.30 and changed nothing: {}",
+        ids(&neutral).len()
+    );
+    // The rule that outlives the field: the answer never names the prior it used.
+    let raw = serde_json::to_string(&leaned).unwrap().to_lowercase();
+    for w in ["gravity", "owner", "taste"] {
+        assert!(!raw.contains(w), "the response names {w:?}: {raw}");
+    }
+}

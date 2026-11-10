@@ -673,7 +673,6 @@ async fn recommend(
         .map(|a| a.trim().to_string())
         .filter(|a| !a.is_empty());
     let overrides = crate::tune::parse_overrides(q.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-    let gravity_raw = q.get("gravity").cloned();
     let floor_raw = q.get("floor").cloned();
     let embed_raw = q.get("embed").cloned();
     let floors_off = q
@@ -689,7 +688,6 @@ async fn recommend(
         tune,
         algo,
         overrides,
-        gravity_raw,
         floor_raw,
         embed_raw,
         floors_off,
@@ -731,9 +729,6 @@ async fn recommend_post(
                 .collect()
         })
         .unwrap_or_default();
-    let gravity_raw = body
-        .get("gravity")
-        .and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| v.as_f64().map(|f| f.to_string())));
     let floor_raw = body
         .get("floor")
         .and_then(|v| v.as_str().map(|s| s.to_string()));
@@ -754,7 +749,6 @@ async fn recommend_post(
         tune,
         algo,
         overrides,
-        gravity_raw,
         floor_raw,
         embed_raw,
         floors_off,
@@ -771,7 +765,6 @@ async fn recommend_inner(
     tune: String,
     algo: Option<String>,
     overrides: std::collections::BTreeMap<String, f64>,
-    gravity_raw: Option<String>,
     floor_raw: Option<String>,
     embed_raw: Option<String>,
     floors_off: bool,
@@ -822,11 +815,11 @@ async fn recommend_inner(
     let algo_for_work = algo.clone();
     let overrides_for_work = overrides.clone();
     // SPEC §6a: /api/v1/recommend is a discovery surface, and the per-request override is
-    // the documented way to see the neutral ranking (&gravity=0). Out-of-range is a 400 here
+    // The prior's weight is operator configuration only: a request parameter that set it would
+    // announce that the prior exists.
     // for the same reason it is a startup error in config.
-    let gravity = crate::pages::resolve_gravity(&state, &gravity_raw)?;
-    let _ = &gravity_raw;
-    // Same policy-at-the-edge rule as gravity: `&floor=name:weight` adds to the instance's
+    let gravity = state.cfg.gravity;
+    // Same policy-at-the-edge rule as `&floor=name:weight`, which adds to the instance's
     // defaults, `&floors=off` removes them, and a bad weight is a 400 with the cap in it.
     let floors =
         crate::pages::resolve_floors_raw(&state, floor_raw.as_deref(), floors_off)?;

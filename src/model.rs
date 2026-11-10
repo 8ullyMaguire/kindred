@@ -116,10 +116,6 @@ pub struct RecMeta {
     /// is checkable per response.
     pub pool_cached: bool,
     pub seed: WorkId,
-    /// SPEC §6a: the owner prior as this response used it — `{profile, weight, tags,
-    /// evidence_works, applied}` or `{applied:false, reason}`. Never a silent zero.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub gravity: Option<serde_json::Value>,
     /// Soft floors as this answer used them: `{applied, requested, hits, of}` or
     /// `{applied:false, reason}` when a name matched nothing.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -97,17 +97,6 @@
 
   <section class="recommendations" aria-labelledby="rec-heading">
     <h3 id="rec-heading">More like this</h3>
-    {#if meta?.gravity?.applied || meta?.gravity?.reason}
-      <p class="note gravity" data-gravity={meta.gravity?.applied ? 'applied' : 'off'}>
-        {#if meta.gravity.applied}
-          Ranked with a lean of {Number(meta.gravity.weight).toFixed(2)} toward the site owner's
-          taste — a profile of {meta.gravity.tags} tags from {meta.gravity.evidence_works} works
-          they read.
-        {:else}
-          No owner lean on this ranking: {meta.gravity.reason || 'no owner profile'}.
-        {/if}
-      </p>
-    {/if}
     {#if meta?.floors}
       <p class="note floors" data-floors={meta.floors.applied ? 'applied' : 'off'}>
         {#if meta.floors.applied}

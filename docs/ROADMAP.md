@@ -562,3 +562,83 @@ candle` → 0), and read as a `.bin` sidecar.
 | E3 | **MMR on embedding cosine** when both works have a vector, tag Jaccard otherwise | two fics about the same idea in different words are one idea; MMR deserves a measure that knows that | **shipped** |
 | E4 | **The measurement**: `scripts/measure-embed.py` (identical top-10s, Jaccard, coverage) plus `eval --embed` for a paired recall bootstrap | decision rules fixed before the data | **done, and it refused the default.** Full sidecar: 116,433 works, 14,425 tags, 193 MB, 1156-1200 of 1200 candidates carry a vector; at w=0.12 the top ten changes on 120/120 seeds at mean Jaccard 0.556, at w=0.25 Jaccard 0.322 (the 0.2 rule held). Held-out, 200 paired readers: recall@10 **0.2840 tags alone vs 0.2795** with the lean, delta −0.0045, 95% CI [−0.0140, +0.0050] → NO VERDICT, and the pre-registered lower bound of −0.010 is missed. **`DEFAULT_EMBED = 0.0`**: built, reported, gated, off by default, `&embed=` on request. |
 | E5 | Re-test the lean at a smaller weight (0.05) with its own pre-registered rule, and on a recall metric that can see a same-idea-different-words win (held-out bookmarks are tag-shaped by construction) | the first test can only say "not worse on bookmarks"; it cannot say whether the axis does the thing it exists for | **open** |
+
+## P3 — the owner's decision: gravity is silent (2026-11-09)
+
+> "nothing should expose admin taste or let users know about it, only docs"
+
+The prior stays and the cap stays; **the disclosure goes**. This is not a re-litigation of gravity —
+it is a change to what a response may contain. Three shipped things now contradict the rule:
+
+| id | row | why | status |
+| --- | --- | --- | --- |
+| G0 | **Remove `meta.gravity` from every response and every page**; keep the arithmetic internal | the field names the prior, its weight and whether it applied, so a reader with curl can measure the owner's taste. The floor's visibility (S7) is what has to pay for this, not the feature | **P0 — contradicts a shipped row (F4, S7)** |
+| G0a | Replace the public proof with an internal one: `kindred eval --gravity` and a gate arm that reads the *served order*, not a response field | "the gate must prove gravity bites" survives; it just stops being something the browser can read | **P1, follows G0** |
+| G0b | Strip the Svelte note from `Results.svelte` / `Work.svelte` and the SSR sentence in `pages.rs` | the SPA renders whatever the API hands it; both ends must stop | **P1, follows G0** |
+| G0c | Keep the mechanism documented in `docs/FUNCTIONS.md` and here — that is the only place it may be described | the owner's rule, literally: docs yes, surfaces no | **done by this row** |
+
+Eight items in the two 2026-11-09 sweeps were struck for disclosing it (badges, a public taste page,
+a "moved from #14 to #3" explanation, an anti-gravity toggle, a UI slider, a transparency page);
+they are listed in `BRAINSTORM-2026-11-09-external.md` under *Dismissed by the owner*. Rows that only
+*steer* were kept and reworded so no string names the prior: featured works as "the site's picks",
+moods as moods, a soft floor as a floor.
+
+## P1 — what the 2026-11-09 sweep actually changes (564 rows filed, 24 adopted here)
+
+The two sweeps (the owner's priority list, 300; an external 280) were deduplicated to 564 and filed
+into Concord project `kindred` as complaints + features + cards. Filing all of them is a backlog, not
+a plan. These are the rows this repository should do next, in order, with the reason each one beat
+the other 540. The rest stay in Concord, sorted by `impact/effort`, triaged in the inbox.
+
+### Measurement first, because three rows below are guesses without it
+
+| id | row | why | from |
+| --- | --- | --- | --- |
+| M1 | **Pool recall**: for held-out bookmark pairs, how often is the target *in* the 1,200-candidate pool? | the pool is the ceiling on recall@10 and nobody has measured it. If it is 40%, every signal above it is decoration, and E5's NO VERDICT has an innocent explanation | ext #1 |
+| M2 | **Precision@10, nDCG@10, coverage@10 and per-fandom recall** alongside the existing recall | recall alone cannot see a ranking that returns ten near-identical works; the per-fandom split says where to spend | ext #47-49 |
+| M3 | **50 human-judged "these two works feel similar" pairs**, frozen and versioned | the only measurement that can see what E4/E5 exist for: held-out bookmarks are tag-shaped by construction, so they can price the axis' cost but never its benefit | ext #37, #265 |
+
+### The two cold paths, which cost more than any ranking change
+
+| id | row | why | from |
+| --- | --- | --- | --- |
+| R1 | **Precompute work-page summaries into the index cache** at build time | 58–166 s cold on the one page every recommendation links to; it is a scan of `works_full` for data that never changes | mine #199 |
+| R2 | **Precompute `/stats` at boot into JSON**, serve the file | measured 119–127 s cold. It is an aggregate over a frozen corpus; computing it per request is a choice, not a constraint | mine #198 |
+| R3 | **`Cache-Control: immutable` + an ETag from the mirror stamp** on `/works/*` and `/tag/*` | the corpus is frozen, so those pages are. This is the only change here that *removes* CPU rather than moving it | mine #196, #197; ext #244-245 |
+
+### Query integrity
+
+| id | row | why | from |
+| --- | --- | --- | --- |
+| Q1 | **Index summaries in FTS** (the database already holds the text) | the single largest search win available, and it needs no new dependency; today search covers title and authors only, which is stated on `/stats` | mine #101; ext #56 |
+| Q2 | **A query DSL** (`tag:`, `fandom:`, `kudos:>`, `words:<`, `-tag:`) with errors that teach | faceted search is table stakes for a fic archive, and the parser is also what a saved search and a feed need | mine #104; ext #58-60, #75-76 |
+| Q3 | **Facet counts on every filter** against the current hit set | a filter that does not say how many works it would leave is a blind switch | mine #110 |
+
+### Discovery, where the priority actually lives
+
+| id | row | why | from |
+| --- | --- | --- | --- |
+| D1 | **Embedding-based pool injection**: nearest-N by cosine to the seed's theme, added as candidates | E4 refused embeddings *in scoring*; it says nothing about their use in *finding candidates the tag graph cannot reach*. This is the honest sequel to E5 | ext #32, #7 |
+| D2 | **Dark-work census**: how many of the 116,433 works are reachable from no seed at all | a number that turns "discovery" from an adjective into a target | ext #9-10 |
+| D3 | **Bridge works**: two of your top tag clusters, co-recommended by nobody | cross-cluster works are where a reader says "I did not know I wanted this"; it is also the cheapest anti-filter-bubble | mine #5 |
+| D4 | **Author, series, rating and warning signals** — a soft floor, not a filter | the corpus has all four and the ranking ignores all four; a T-rated seed returning an M-rated work is a tone mismatch, not a bad ranking | ext #16-19 |
+
+### Every surface
+
+| id | row | why | from |
+| --- | --- | --- | --- |
+| V1 | **A three-work strip on every page**, from one shared seen-set | the priority made structural: work, tag, fandom, author, search, 404, stats. Without the shared set every strip recommends the same five works | mine #51, #75 |
+| V2 | **A surface inventory page** and a `surface` parameter that changes the blend | ends all guessing about where recommendations already are, and makes a per-surface cap possible | mine #67, #97 |
+| V3 | **404 becomes a search**, nearest tags for the mistyped id | a dead end is the most expensive page on any site | mine #59 |
+
+### A fair share of the host
+
+| id | row | why | from |
+| --- | --- | --- | --- |
+| H1 | **`MemoryMax=512M`, `CPUQuota=150%`, `WatchdogSec=300`** on the unit | the box runs sixteen other services; an OOM-kill takes the neighbours too | ext #185, #250 |
+| H2 | **One serialised maintenance queue**, windowed 02:00–05:00, `nice`/`ionice` idle | a reload competing with a compile is how this host stalls at 0% CPU | mine #201, #202 |
+| H3 | **Per-surface concurrency caps and backpressure** (503 + `Retry-After` past 10 s) | a slow cold path must not become a queue for every other request | mine #206, #216 |
+
+Every row above is in Concord with a receipt. Nothing is adopted twice: the sweep's dedupe merged
+8 self-duplicates, and M1–M3 change the *decision* rules the next ranking change will be judged by,
+which is why they come before D1.
