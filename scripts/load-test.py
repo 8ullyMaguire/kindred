@@ -5,8 +5,8 @@ THE RULE, stated before any measurement:
 
     PASS  if  0 responses are non-200
           and p95 latency < 2000 ms over 200 requests at concurrency 4
-          and the process RSS stays under 512 MB
-          and RSS grew by less than 120 MB during the run
+          and the process's PRIVATE memory (RssAnon) stays under 512 MB
+          and private memory grew by less than 120 MB during the run
 
     The RSS rule is two rules because one number measured the wrong thing. The server
     caches up to 16 recommendation pools and an index; how much is resident depends on
@@ -15,6 +15,13 @@ THE RULE, stated before any measurement:
     a gate run, both with the same code. What a leak looks like is growth *under this
     test's own load*, so that is what the second rule measures. 512 MB is the ceiling
     above which the host's 7 GB of swap starts being touched.
+
+    The first rule counts RssAnon, not VmRSS, and that distinction is the whole reason this
+    file was edited a second time: VmRSS includes shared, file-backed pages of the 583 MB search
+    snapshot and the 193 MB embedding sidecar, so it measures the HOST's page cache as much as
+    the process. Measured on 2026-11-10, same commit, two binaries, same corpus: VmRSS 547 MB
+    while RssAnon was 453 MB and RssFile 94 MB. A ceiling on VmRSS therefore fails a build for
+    the crime of having its sidecars resident. RssAnon is what a leak grows.
 
     2000 ms is chosen because a warm /recommend on this host is 0.3-0.6 s and a
     warm page render is 0.1-0.2 s: 2 s is roughly a 4x margin over the slowest warm
@@ -87,7 +94,8 @@ def one(path):
     return code, (time.perf_counter() - start) * 1000.0, len(body), version
 
 
-def rss_mb():
+def rss_mb(field="VmRSS:"):
+    """The listening process's memory, in MB, by `/proc` field (VmRSS: or RssAnon:)."""
     try:
         with open("/proc/meminfo") as fh:
             pass
@@ -110,7 +118,7 @@ def rss_mb():
     try:
         with open(f"/proc/{m.group(1)}/status") as fh:
             for line in fh:
-                if line.startswith("VmRSS:"):
+                if line.startswith(field):
                     return int(line.split()[1]) / 1024.0
     except OSError:
         return None
@@ -136,7 +144,7 @@ def main():
 
     # Baseline for the growth rule, taken after the warm-up so the pools the warm-up
     # built are part of the baseline rather than mistaken for a leak.
-    rss_before = rss_mb()
+    rss_before = rss_mb("RssAnon:")
     plan = [PATHS[i % len(PATHS)] for i in range(N)]
     started = time.time()
     with concurrent.futures.ThreadPoolExecutor(max_workers=CONC) as pool:
@@ -153,7 +161,8 @@ def main():
     limited = [r for r in results if r[0] == 429]
     bad = [r for r in results if r[0] not in (200, 429)]
     p = lambda q: lat[min(len(lat) - 1, int(q * len(lat)))]  # noqa: E731
-    rss = rss_mb()
+    rss = rss_mb("RssAnon:")
+    vmrss = rss_mb("VmRSS:")
     growth = None if (rss is None or rss_before is None) else rss - rss_before
 
     print(f"load: {N} requests, concurrency {CONC}, {elapsed:.1f}s wall "
@@ -175,7 +184,8 @@ def main():
         print("  latency percentiles below describe the mix, not one corpus")
     if rss is not None:
         grew = f", grew {growth:+.0f} MB during this run (budget +{RSS_GROWTH_MB:.0f})" if growth is not None else ""
-        print(f"  rss: {rss:.0f} MB (ceiling {RSS_BUDGET_MB:.0f} MB{grew})")
+        shared = "" if vmrss is None else f", VmRSS {vmrss:.0f} MB (includes shared sidecar pages)"
+        print(f"  rss-anon: {rss:.0f} MB (ceiling {RSS_BUDGET_MB:.0f} MB{grew}){shared}")
     # `bad` carries the same 4-tuple as `results` (it grew a mirror version when I8 landed);
     # unpacking three raised "too many values to unpack" and failed the whole run whenever a
     # request was non-2xx — i.e. exactly when the report mattered.

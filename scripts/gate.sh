@@ -120,16 +120,16 @@ curl -s --max-time "$SLOW" "$BASE/api/v1/search?q=title:%22lighthouse%22&n=20" >
 python3 - <<'PY' && ok "search: title: constrains the title column" || bad "search: title: does not constrain (or returned nothing)"
 import json
 d = json.load(open("/tmp/kindred-title.json"))
-items = d.get("items") or []
-assert items, "no items"
-bad = [i.get("title","") for i in items if "lighthouse" not in i.get("title","").lower()]
+works = d.get("works") or []
+assert works, f"no works (count={d.get('count')})"
+bad = [w.get("title","") for w in works if "lighthouse" not in w.get("title","").lower()]
 assert not bad, f"titles without the word: {bad[:3]}"
 PY
 curl -s --max-time "$SLOW" "$BASE/api/v1/search?q=summary:%22smiled%20weakly%22&n=5" > /tmp/kindred-summary.json 2>/dev/null
 python3 - <<'PY' && ok "search: summary: finds text that only exists in the summary" || bad "search: summary: found nothing"
 import json
 d = json.load(open("/tmp/kindred-summary.json"))
-assert (d.get("count") or 0) >= 1, d.get("count")
+assert (d.get("count") or 0) >= 1, f"count={d.get('count')}"
 PY
 
 wstat=$(code "$BASE/api/v1/works/30788489")

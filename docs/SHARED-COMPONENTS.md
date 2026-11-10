@@ -129,3 +129,25 @@ artefact in kindred is not a crate kindred adopts, it is the **pool + floors + M
 already runs. Second, the estate's `polaris-gravity` is a *different noun* from kindred's prior — a
 reader's dial, visible and settable, against an admin's taste that ships silent. Kindred declares
 `gravity_dial = "off"` (K8) so no future adopter wires one into the other by name-matching.
+
+## What the extraction actually did — 2026-11-10
+
+The plan above is now half-executed, and the half that stopped is the more interesting one.
+
+**Built and adopted.** `polaris-candidates` 0.1 sits at `~/code/polaris-candidates` (31 tests) and kindred
+calls it for the pool union, both capped convex blends and MMR; adoption was accepted by deletion, with
+`eval --parity` proving byte-identical top-10 across 40 seeds between the pre-adoption tree and HEAD.
+`polaris-eval::paired` (7 tests) owns the paired bootstrap and its NO-VERDICT rules, with kindred's
+`eval::bootstrap_ci` delegating and `tests/eval_parity_test.rs` as the proof.
+
+**Stopped, on a number.** Pool recall over 200 readers and 9,331 held-out pairs: **0.4772** reachable,
+of which **83% is the collaborative source** and only **6.3%** is tags (`only` 0.01%). Collaborative
+reach is partly a restatement of the metric, so the honest figure for content-based discovery is 6%.
+Publishing `compose` as a recommended recipe now would hand every adopter a union whose content arm
+barely reaches anything. The crate stays a library of correct pieces; the recipe waits for a diagnosis.
+
+**Consequence for this document's own premise.** "Share the nouns and interfaces" is right, and the two
+nouns that are ready to travel are the *sidecar pattern* (`docs/DISCOVERY-INDEX.md`) and the *paired
+eval*. Both carry no AO3 assumptions. `compose`, `floor` and `Profile` do carry them, thinly, and a site
+that adopts them today inherits kindred's 6% without inheriting the measurement that says so.
+
