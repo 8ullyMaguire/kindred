@@ -572,9 +572,9 @@ it is a change to what a response may contain. Three shipped things now contradi
 
 | id | row | why | status |
 | --- | --- | --- | --- |
-| G0 | **Remove `meta.gravity` from every response and every page**; keep the arithmetic internal | the field names the prior, its weight and whether it applied, so a reader with curl can measure the owner's taste. The floor's visibility (S7) is what has to pay for this, not the feature | **P0 — contradicts a shipped row (F4, S7)** |
-| G0a | Replace the public proof with an internal one: `kindred eval --gravity` and a gate arm that reads the *served order*, not a response field | "the gate must prove gravity bites" survives; it just stops being something the browser can read | **P1, follows G0** |
-| G0b | Strip the Svelte note from `Results.svelte` / `Work.svelte` and the SSR sentence in `pages.rs` | the SPA renders whatever the API hands it; both ends must stop | **P1, follows G0** |
+| G0 | **Remove `meta.gravity` from every response and every page**; keep the arithmetic internal | the field names the prior, its weight and whether it applied, so a reader with curl can measure the owner's taste | **shipped `b48da64`** — and it was not the only leak: `components.owner_taste` and `evidence[].signal = "owner_taste"` named the same thing per work, which is where a reader could actually read the profile's size and its effect |
+| G0a | Replace the public proof with an internal one: `tests/engine_test.rs::the_prior_moves_the_order` asserts a different order at g=0 and g=0.30 **and** that the serialised answer never contains "gravity", "owner" or "taste" | "the gate must prove gravity bites" survives; it just stops being something the browser can read | **shipped** — the gate's F1/F2/F4 arms invert into G0 negatives; the cap stays a startup error |
+| G0b | Strip the Svelte note from `Results.svelte` / `Work.svelte` and the SSR sentence in `pages.rs`; `&gravity=` stops being a request parameter anywhere | the SPA renders whatever the API hands it; both ends must stop | **shipped** |
 | G0c | Keep the mechanism documented in `docs/FUNCTIONS.md` and here — that is the only place it may be described | the owner's rule, literally: docs yes, surfaces no | **done by this row** |
 
 Eight items in the two 2026-11-09 sweeps were struck for disclosing it (badges, a public taste page,
