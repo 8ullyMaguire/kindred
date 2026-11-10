@@ -107,8 +107,13 @@ else
   fail=1
 fi
 
+# 400 s, not 120: the comment above says a cold build is measured in minutes, and on this host a
+# work page has been measured at 58-166 s warm and slower under load. With a 120 s budget the drill
+# reported "success 2 answered 000" — a render cost dressed as a dead socket — and then, because
+# the limiter counts SUCCESSFUL requests only, the 4th request was still inside the budget and
+# answered 200, failing the assertion the drill exists for.
 for i in 2 3; do
-  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 120 "$BASE/works/$work")
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 400 "$BASE/works/$work")
   [ "$code" = "200" ] || { say "FAIL: success $i answered $code, expected 200"; fail=1; }
 done
 
