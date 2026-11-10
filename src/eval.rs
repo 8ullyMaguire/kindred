@@ -40,6 +40,12 @@ pub struct Report {
     /// unattributable — which is exactly how the first R4 run printed.
     pub sources_a: u8,
     pub sources_b: u8,
+    /// What the held-out pairs were scored on. A report that does not name it invites the next
+    /// reader to compare a tag-disjoint number with an all-pairs number.
+    pub metric: &'static str,
+    /// How many held-out pairs the arms were actually scored over. A cohort can be 200 readers
+    /// and 400 pairs or 5,624 pairs, and the interval width follows the second number.
+    pub pairs: usize,
     pub recall_a: f64,
     pub recall_b: f64,
     pub diff: f64,
@@ -78,7 +84,7 @@ fn mask_label(mask: u8) -> String {
     parts.join("+")
 }
 
-fn arm_for(algo: &str, k: usize, pool: usize, sources: u8) -> RecReq {
+fn arm_for(algo: &str, k: usize, pool: usize, sources: u8, embed: Option<f64>) -> RecReq {
     RecReq::new(k, pool, "full".to_string())
         .with_algo(if algo.is_empty() || algo == "full" {
             None
@@ -86,6 +92,7 @@ fn arm_for(algo: &str, k: usize, pool: usize, sources: u8) -> RecReq {
             Some(algo.to_string())
         })
         .with_sources(sources)
+        .with_embed(embed)
 }
 
 /// Share of the reader's held-out works that the algorithm returned in the top k.
@@ -117,6 +124,83 @@ fn seed_for(works: &[WorkId], index: &crate::index::Index) -> Option<WorkId> {
         .min()
 }
 
+/// What a held-out pair is allowed to be scored on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Metric {
+    /// Every held-out bookmark.
+    All,
+    /// Only held-out bookmarks that share NO tag with the seed.
+    ///
+    /// This is the only metric on this corpus that can see a same-idea-different-words win
+    /// without human judgement: a tag-driven ranker cannot reach a disjoint pair by
+    /// construction, so any movement is semantic. Row E5 in `docs/ROADMAP.md` pre-registers it.
+    TagDisjoint,
+}
+
+impl Metric {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Metric::All => "all",
+            Metric::TagDisjoint => "tag-disjoint",
+        }
+    }
+}
+
+/// The readers with the most tag-disjoint held-out pairs, and how many pairs each brings.
+///
+/// A random 200-reader cohort yields a few hundred disjoint pairs (median 1 per reader), which
+/// is an interval that straddles zero whatever the arm does. Ranking by yield is a SELECTED
+/// cohort and any report must say so: the metric scores only those pairs, so selecting readers
+/// who have them is what makes the study possible at all, but it is not a sample of readers.
+pub fn disjoint_cohort(
+    engine: &Engine,
+    max_readers: usize,
+) -> AppResult<Vec<(i64, WorkId, Vec<WorkId>)>> {
+    let lists = engine.corpus.reader_lists(3, usize::MAX)?;
+
+    // ONE batched tag read for every work any reader bookmarked. The first version asked
+    // `tags_for_works` once per reader — 5,892 queries over a 3.99M-row `tags` table — and was
+    // killed after 15 minutes at 11.8 GB of rchar per 20 s, syscall-bound. The query was the bug,
+    // not the corpus: 180k ids in chunks of 4,000 is 45 statements.
+    let mut ids: Vec<WorkId> = Vec::new();
+    for (_user, works) in &lists {
+        ids.extend(works.iter().copied());
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    let mut tag_map: std::collections::HashMap<WorkId, HashSet<i64>> =
+        std::collections::HashMap::with_capacity(ids.len());
+    for chunk in ids.chunks(4_000) {
+        for (work, rows) in engine.corpus.tags_for_works(chunk)? {
+            tag_map.insert(work, rows.iter().map(|r| r.id as i64).collect());
+        }
+    }
+
+    let mut scored: Vec<(i64, WorkId, Vec<WorkId>)> = Vec::new();
+    for (user, works) in &lists {
+        let Some(seed) = seed_for(works, &engine.index) else {
+            continue;
+        };
+        let held: Vec<WorkId> = works.iter().copied().filter(|w| *w != seed).collect();
+        if held.is_empty() {
+            continue;
+        }
+        let empty = HashSet::new();
+        let seed_tags = tag_map.get(&seed).unwrap_or(&empty);
+        let disjoint: Vec<WorkId> = held
+            .iter()
+            .copied()
+            .filter(|h| seed_tags.is_disjoint(tag_map.get(h).unwrap_or(&empty)))
+            .collect();
+        if !disjoint.is_empty() {
+            scored.push((*user, seed, disjoint));
+        }
+    }
+    scored.sort_by(|a, b| b.2.len().cmp(&a.2.len()).then(a.0.cmp(&b.0)));
+    scored.truncate(max_readers);
+    Ok(scored)
+}
+
 pub fn run(
     engine: &Engine,
     algo_a: &str,
@@ -126,25 +210,55 @@ pub fn run(
     min_readers: usize,
     sources_a: u8,
     sources_b: u8,
+    embed_b: Option<f64>,
+    metric: Metric,
 ) -> AppResult<Report> {
-    let lists = engine.corpus.reader_lists(3, max_readers)?;
-    let req_a = arm_for(algo_a, k, engine.cfg_pool_cap(), sources_a);
+    // Two cohort shapes, because the metric decides what a reader is worth. `All` streams the
+    // first `max_readers` readers the mirror returns; `TagDisjoint` has to rank every reader by
+    // how many disjoint pairs they bring, or the cohort is one where the metric sees nothing.
+    let disjoint = match metric {
+        Metric::All => None,
+        Metric::TagDisjoint => Some(disjoint_cohort(engine, max_readers)?),
+    };
+    let req_a = arm_for(algo_a, k, engine.cfg_pool_cap(), sources_a, None);
     // A source mask is a POOL change, not a weighting one: the two arms may therefore also
     // differ only by mask, which is what row R4 measures (`docs/ROADMAP.md`).
-    let req_b = arm_for(algo_b, k, engine.cfg_pool_cap(), sources_b);
+    // The semantic lean is a BLEND, not a tune weight, so it is an arm setting like the mask:
+    // `--embed w` measures "the same ranker with the axis on" (`docs/ROADMAP.md` E5).
+    let req_b = arm_for(algo_b, k, engine.cfg_pool_cap(), sources_b, embed_b);
 
     let mut deltas: Vec<f64> = Vec::new();
     let mut sum_a = 0.0;
     let mut sum_b = 0.0;
+    let mut pairs = 0usize;
 
-    for (_user, works) in &lists {
-        let Some(seed) = seed_for(works, &engine.index) else {
-            continue;
-        };
-        let held: HashSet<WorkId> = works.iter().copied().filter(|w| *w != seed).collect();
+    let readers: Vec<(i64, WorkId, Vec<WorkId>)> = match &disjoint {
+        Some(c) => c.clone(),
+        None => {
+            let lists = engine.corpus.reader_lists(3, max_readers)?;
+            let mut out = Vec::new();
+            for (user, works) in lists {
+                let Some(seed) = seed_for(&works, &engine.index) else {
+                    continue;
+                };
+                let held: Vec<WorkId> = works.into_iter().filter(|w| *w != seed).collect();
+                out.push((user, seed, held));
+            }
+            out
+        }
+    };
+
+    for (_user, seed, held_list) in &readers {
+        let seed = *seed;
+        let held: HashSet<WorkId> = held_list.iter().copied().collect();
+        // Two pairs is the floor for a SET metric (`All`): one pair is a coin toss scored as a
+        // fraction. A `TagDisjoint` cohort is chosen for how many such pairs it brings, and its
+        // median is 24, so the same floor is harmless there — it is kept identical so the two
+        // metrics differ only in what they score.
         if held.len() < 2 {
             continue;
         }
+        pairs += held.len();
         let a = recall_for(engine, seed, &held, &req_a);
         let b = recall_for(engine, seed, &held, &req_b);
         sum_a += a;
@@ -208,6 +322,8 @@ pub fn run(
     Ok(Report {
         sources_a,
         sources_b,
+        metric: metric.as_str(),
+        pairs,
         readers: n,
         k,
         algo_a: if algo_a.is_empty() { "full".into() } else { algo_a.into() },

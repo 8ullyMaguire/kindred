@@ -47,6 +47,7 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
         "--out",
         "--n",
         "--sources",
+        "--metric",
     ];
     // Flags that take NO value. They must be stripped here too, or `Config` refuses them
     // before the measurement ever runs.
@@ -311,6 +312,15 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
             mask
         }
     };
+    let metric = match flag_value(args, "--metric").as_deref() {
+        None | Some("all") => kindred_rs::eval::Metric::All,
+        Some("tag-disjoint") => kindred_rs::eval::Metric::TagDisjoint,
+        Some(other) => {
+            return Err(anyhow::anyhow!(
+                "--metric: {other} is not a metric (all, tag-disjoint)"
+            ))
+        }
+    };
     let report = kindred_rs::eval::run(
         &engine,
         &algo,
@@ -320,6 +330,8 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
         min_readers,
         kindred_rs::pool_cache::SRC_ALL,
         sources_b,
+        flag_value(args, "--embed").and_then(|v| v.parse::<f64>().ok()),
+        metric,
     )?;
 
     // A dump is a deliverable in its own right: the caller asked for per-reader recalls to feed
@@ -400,13 +412,15 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
     }
 
     println!(
-        "eval: {} [pool: {}] vs {} [pool: {}] over {} paired readers at k={}\n  recall@{} {} {:.4} / {} {:.4}\n  difference {:+.4}  95% CI [{:+.4}, {:+.4}]\n  VERDICT: {} — {}",
+        "eval: {} [pool: {}] vs {} [pool: {}] over {} paired readers / {} pairs at k={} (metric: {})\n  recall@{} {} {:.4} / {} {:.4}\n  difference {:+.4}  95% CI [{:+.4}, {:+.4}]\n  VERDICT: {} — {}",
         report.algo_a,
         mask_label(report.sources_a),
         report.algo_b,
         mask_label(report.sources_b),
         report.readers,
+        report.pairs,
         report.k,
+        report.metric,
         report.k,
         report.algo_a,
         report.recall_a,

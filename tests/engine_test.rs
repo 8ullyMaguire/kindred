@@ -296,3 +296,46 @@ fn a_source_mask_restricts_the_pool_and_says_so_by_omission() {
     // answering with an empty list that reads like "nothing is similar".
     assert!(engine.recommend(1, &RecReq::new(10, cap, cfg.tune.clone()).with_sources(0)).is_err());
 }
+
+#[test]
+fn a_tag_disjoint_cohort_contains_only_pairs_that_share_no_tag() {
+    // E5's premise (docs/ROADMAP.md): a tag ranker cannot reach a disjoint pair by construction,
+    // so recall on those pairs is the one metric that can see a semantic win. If the cohort ever
+    // includes a pair that DOES share a tag, the metric silently becomes "all pairs" again.
+    use kindred_rs::eval::{disjoint_cohort, Metric};
+    let (engine, _cfg) = setup("disjoint");
+    assert_eq!(Metric::TagDisjoint.as_str(), "tag-disjoint");
+
+    let cohort = disjoint_cohort(&engine, 100).expect("cohort");
+    // Independent check, one work at a time, so it does not share the batched read's mistake.
+    let mut checked = 0usize;
+    for (user, seed, held) in &cohort {
+        let seed_tags: std::collections::HashSet<i64> = engine
+            .corpus
+            .tags_for_work(*seed)
+            .expect("tags")
+            .into_iter()
+            .map(|r| r.id as i64)
+            .collect();
+        for h in held {
+            let ht: std::collections::HashSet<i64> = engine
+                .corpus
+                .tags_for_work(*h)
+                .expect("tags")
+                .into_iter()
+                .map(|r| r.id as i64)
+                .collect();
+            assert!(
+                seed_tags.is_disjoint(&ht),
+                "reader {user}: seed {seed} and held {h} share tags, so this pair cannot be scored by the metric"
+            );
+            checked += 1;
+        }
+    }
+    // A cohort that is empty proves nothing about the filter. Say which it is.
+    if cohort.is_empty() {
+        eprintln!("fixture has no tag-disjoint reader pairs; the invariant above was not exercised");
+    } else {
+        assert!(checked > 0, "cohort members carry no pairs");
+    }
+}
