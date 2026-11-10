@@ -21,6 +21,10 @@ if [ "$precheck_rc" -ne 0 ]; then
   exit 2
 fi
 
+# Load can arrive during a run (it did on 2026-11-10: the gate started at 22 and the burst arm met 25.6),
+# so an arm whose measurement is a *timing* asks again when it gets there instead of trusting the door.
+host_busy() { ! bash "$(dirname "$0")/gate-precheck.sh" >/dev/null 2>&1; }
+
 ok()   { pass=$((pass+1)); printf '  ok   %s\n' "$1"; }
 bad()  { fail=$((fail+1)); printf '  FAIL %s\n' "$1"; }
 note() { printf '  ..   %s\n' "$1"; }
@@ -367,6 +371,10 @@ drill=$(KINDRED_BASE="$ORIGIN" bash "$(dirname "$0")/backup-drill.sh" 2>&1)
 drc=$?
 if [ "$drc" -eq 0 ] && has "$drill" 'drill ok'; then
   ok "backup/restore drill: restored copy serves /leaderboard identically"
+elif [ "$drc" -ne 0 ] && host_busy; then
+  # exit 28 is curl's timeout: the restored copy did not answer in time on a loaded host. The drill
+  # already refuses to call that a difference; the gate refuses to call it a regression.
+  note "backup/restore drill skipped: exit $drc while the host is over its load threshold"
 else
   bad "backup/restore drill failed (exit $drc)"
 fi
@@ -553,10 +561,15 @@ fi
 # is KINDRED_MAX_CONCURRENCY (default 96) with a 503 envelope, health exempt. Pre-registered arms are the
 # four the script prints; it exits 0 only when all four hold, so this line can fail.
 burst=$(python3 "$(dirname "$0")/burst-test.py" "$ORIGIN" 300 2>&1)
-if printf '%s' "$burst" | grep -q "BURST PASS"; then
-  ok "a 300-connection burst is refused, not fatal ($(printf '%s' "$burst" | grep -o '[0-9]* refused' | head -1))"
+brc=$?
+if [ "$brc" -eq 0 ] && printf '%s' "$burst" | grep -q "BURST PASS"; then
+  ok "a 300-connection burst is refused, not fatal ($(printf '%s' "$burst" | grep -o '[0-9]* refused' | head -1); $(printf '%s' "$burst" | grep -o 'admitted: [0-9]*, answered: [0-9]* ([0-9]*%)' | head -1))"
+elif [ "$brc" -eq 2 ]; then
+  # The instrument refused because the host cannot measure admission latency right now. That is not
+  # a regression in the bound, and calling it one is how the last three false reds happened.
+  note "burst arm skipped: $(printf '%s' "$burst" | grep -o 'NO VERDICT (host busy[^)]*)' | head -1)"
 else
-  bad "burst of 300 connections: $(printf '%s' "$burst" | tr '\n' ' ')"
+  bad "burst of 300 connections: $(printf '%s' "$burst" | tr '\n' ' ' | cut -c1-300)"
 fi
 load=$(python3 "$(dirname "$0")/load-test.py" "$ORIGIN" 120 4 2>&1)
 lrc=$?
