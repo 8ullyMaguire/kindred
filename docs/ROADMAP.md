@@ -677,6 +677,19 @@ profile→score surface.
 | R2 | **refused with the reason** (see the row) | `/stats` is four sources, three already precomputed; the cold figure is the first request after boot, and a JSON file would duplicate them. |
 | Q1 | **corrected, then completed** | summaries were already indexed (`fts(title, authors, summary)`, 113,165 rows); the real gap was column selection — `title:`, `summary:`, `authors:` added as FTS column filters with three tests. |
 
+**Gate at this commit: `GATE OK (179 checks)`, 0 failed, 2 skipped** (the 8019 check is unreachable
+here, and the eval arm needs `KINDRED_GATE_EVAL=1`); 179 = the previous 177 plus the two Q1 search
+arms, which check that `title:` returns works whose titles contain the word rather than accepting a
+hit count. One intermediate run reported 18 failures in a single 60-second window because the service
+was stopped and started mid-run (13:42:15); the re-run is clean and the deployed binary is byte-identical
+to a fresh build of the committed tree (`md5 7bc94fd3…`).
+
+The load arm also had to be fixed before it could be believed: it measured VmRSS against a 512 MB
+ceiling and failed at 520 MB, while the same two builds served side by side both showed 534 MB VmRSS,
+453 MB RssAnon and 94 MB RssFile. VmRSS counts the shared, file-backed pages of the 583 MB search
+snapshot and the 193 MB embedding sidecar, so the arm was measuring the host's page cache. It now
+measures RssAnon: **494 MB against the 512 MB ceiling, +18 MB growth against a +120 MB budget**.
+
 **The K1 number reorders the rest of this list, and the honest reading is narrower than the headline.** The pool reaches 48% of a reader's other bookmarks, which looks like "the pool is the problem". But 83% of that reach is `collab`, and collaborative reach is *definitionally* tied to the metric: a held-out bookmark is in the collab pool exactly when some other reader bookmarked both works. The number that is not circular is the tag source: **6.3%** of held-out bookmarks were tag-reachable, and 0.01% were reachable *only* by tags. So:
 
 - for a reader with co-readers, the ceiling is 48% and the ranking captures about 60% of it (recall@10 0.284 against 0.477 reachable);
