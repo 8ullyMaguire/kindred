@@ -51,7 +51,9 @@ polaris-candidates = { path = "../polaris-candidates" }
 # cannot report two intervals for the same two dumps.
 polaris-eval = { path = "../polaris-eval" }
 axum = { version = "0.8", features = ["macros"] }
-tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "net", "signal", "time"] }
+# `sync` carries the concurrency bound's semaphore (ROADMAP H6) and `io-util` is what the door test
+# uses to speak HTTP/1.1 itself — neither adds a crate, both come from tokio.
+tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "io-util"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

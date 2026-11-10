@@ -536,6 +536,16 @@ else
   bad "R19: accessibility audit: $(printf '%s' "$a11y" | grep 'FAIL' | head -3 | tr '\n' ' ')"
 fi
 
+# H6/H5: a burst must cost refusals, not the process. Measured 2026-11-10: a flood against a 1024 soft
+# fd limit produced "accept error: Too many open files" and every request timed out afterwards. The bound
+# is KINDRED_MAX_CONCURRENCY (default 96) with a 503 envelope, health exempt. Pre-registered arms are the
+# four the script prints; it exits 0 only when all four hold, so this line can fail.
+burst=$(python3 "$(dirname "$0")/burst-test.py" "$ORIGIN" 300 2>&1)
+if printf '%s' "$burst" | grep -q "BURST PASS"; then
+  ok "a 300-connection burst is refused, not fatal ($(printf '%s' "$burst" | grep -o '[0-9]* refused' | head -1))"
+else
+  bad "burst of 300 connections: $(printf '%s' "$burst" | tr '\n' ' ')"
+fi
 load=$(python3 "$(dirname "$0")/load-test.py" "$ORIGIN" 120 4 2>&1)
 lrc=$?
 if [ "$lrc" -eq 0 ] && has "$load" 'LOAD PASS'; then

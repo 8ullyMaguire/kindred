@@ -328,7 +328,16 @@ identical candidates.
 
 **Limited.** A fixed-window per-client-key limiter (`KINDRED_RATE_HOUR` 120,
 `KINDRED_RATE_DAY` 1200, 429 with `Retry-After`) guards `/api/v1/recommend` and
-records only after an answer is produced. **Known gap, in the roadmap:** the HTML
+records only after an answer is produced.
+
+**Bounded at the door.** A per-client limit says nothing about how many clients arrive at once, and on
+2026-11-10 a burst took the service down: `accept error: Too many open files` against a soft limit of
+1024, after which every request timed out — the process kept accepting nothing instead of refusing
+anything (ROADMAP H5). A semaphore of `KINDRED_MAX_CONCURRENCY` (default **96**) now wraps the router
+outermost, with **try-acquire, not queueing**: over the bound the answer is `503` in the estate
+envelope with `Retry-After: 5`, which is the honest answer when the work is CPU on four cores.
+`/api/v1/health` is exempt — a monitor has to be able to see the patient while the ward is full — and
+the permit is released when the response finishes, so one burst cannot close the door for the next. **Known gap, in the roadmap:** the HTML
 `/recommend` and `/works/{id}` build the same pools and are not limited (R8).
 
 **Logged.** Structured JSON to stdout — `timestamp`, `level`, `fields`, `target` — on

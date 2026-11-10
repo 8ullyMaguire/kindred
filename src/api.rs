@@ -84,7 +84,60 @@ pub fn router(state: SharedState) -> Router {
         // answered `422 text/plain`.
         .layer(middleware::from_fn(envelope_refusals))
         .layer(TraceLayer::new_for_http())
+        // Outermost, so a refused request costs a permit check and an envelope — not compression,
+        // not security headers, not a handler.
+        .layer(middleware::from_fn_with_state(
+            std::sync::Arc::new(tokio::sync::Semaphore::new(max_concurrency_from_env())),
+            concurrency_bound,
+        ))
         .with_state(state)
+}
+
+/// How many requests may be in flight at once before the door says no.
+///
+/// **This is a bound, not a shield.** Measured 2026-11-10 (ROADMAP H5): a burst of connections took
+/// the service down with `accept error: Too many open files` against a soft limit of 1024, and every
+/// request then timed out — the process kept accepting nothing rather than refusing anything. Raising
+/// the fd limit only moves the number at which that happens. A semaphore with try-acquire turns the
+/// same burst into 503s while the service stays answerable.
+///
+/// 96 because the load test runs at concurrency 4 and a warm request is tens of milliseconds; a crawler
+/// opening hundreds of sockets at once is the case this is for, and its requests are exactly what
+/// should be refused. `KINDRED_MAX_CONCURRENCY` overrides it; 0 or garbage falls back with a warning.
+pub const DEFAULT_MAX_CONCURRENCY: usize = 96;
+
+fn max_concurrency_from_env() -> usize {
+    match std::env::var("KINDRED_MAX_CONCURRENCY") {
+        Ok(v) => match v.trim().parse::<usize>() {
+            Ok(n) if n > 0 => n,
+            _ => {
+                tracing::warn!(value = %v, default = DEFAULT_MAX_CONCURRENCY, "KINDRED_MAX_CONCURRENCY unusable; using the default");
+                DEFAULT_MAX_CONCURRENCY
+            }
+        },
+        Err(_) => DEFAULT_MAX_CONCURRENCY,
+    }
+}
+
+/// The door. Health is exempt on purpose: a monitor has to be able to see the patient while the ward
+/// is full, and `/api/v1/health` answers from memory without touching the corpus.
+async fn concurrency_bound(
+    State(sem): State<std::sync::Arc<tokio::sync::Semaphore>>,
+    req: axum::extract::Request,
+    next: Next,
+) -> Response {
+    if req.uri().path() == "/api/v1/health" {
+        return next.run(req).await;
+    }
+    match sem.clone().try_acquire_owned() {
+        // The permit lives until this future completes, which is the response being built — a
+        // request that holds the door open for a cold pool build is exactly what the count is for.
+        Ok(_permit) => next.run(req).await,
+        Err(_) => {
+            tracing::warn!(path = %req.uri().path(), "concurrency bound reached; refusing rather than queueing");
+            AppError::Unavailable("too many concurrent requests; retry shortly".into()).into_response()
+        }
+    }
 }
 
 /// Runs a blocking corpus query off the async reactor. Every handler that touches
@@ -1413,5 +1466,95 @@ mod refusal_envelope_tests {
             .expect("response");
         let body = body_json(resp).await;
         assert_eq!(body["error"]["code"], "WORK_NOT_FOUND");
+    }
+}
+
+#[cfg(test)]
+mod door_tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    /// A hand-written HTTP/1.1 GET. No client crate in the server binary (that is a property SPEC §2
+    /// protects), so the test speaks the protocol itself.
+    async fn http_get(addr: std::net::SocketAddr, path: &str) -> (u16, String) {
+        let mut sock = TcpStream::connect(addr).await.expect("connect");
+        let req = format!("GET {path} HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n");
+        sock.write_all(req.as_bytes()).await.expect("write");
+        let mut buf = Vec::new();
+        sock.read_to_end(&mut buf).await.expect("read");
+        let text = String::from_utf8_lossy(&buf).to_string();
+        let status = text
+            .split_whitespace()
+            .nth(1)
+            .and_then(|c| c.parse::<u16>().ok())
+            .expect("status line");
+        (status, text)
+    }
+
+    fn door_app(limit: usize, hold: Duration) -> Router {
+        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(limit));
+        Router::new()
+            .route(
+                "/slow",
+                get(move || async move {
+                    tokio::time::sleep(hold).await;
+                    Json(json!({"ok": true}))
+                }),
+            )
+            .route("/api/v1/health", get(|| async { Json(json!({"ok": true})) }))
+            .layer(middleware::from_fn_with_state(sem, concurrency_bound))
+    }
+
+    /// The arm that can fail. Three requests, room for two: without the bound all three answer 200
+    /// after the same delay, so this test passing on a build with no middleware is impossible.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_door_refuses_the_third_request_instead_of_queueing_it() {
+        let app = door_app(2, Duration::from_millis(400));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+
+        let a = tokio::spawn(http_get(addr, "/slow"));
+        let b = tokio::spawn(http_get(addr, "/slow"));
+        // The two permits are taken a moment after the connections land; a request sent into an empty
+        // semaphore would be an accident of scheduling rather than a test of the bound.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let c = tokio::spawn(http_get(addr, "/slow"));
+
+        let (sa, _) = a.await.expect("a");
+        let (sb, _) = b.await.expect("b");
+        let (sc, body) = c.await.expect("c");
+
+        assert_eq!((sa, sb), (200, 200), "the first two must be served");
+        assert_eq!(sc, 503, "the third must be refused, not queued: body={body}");
+        assert!(
+            body.contains("UNAVAILABLE"),
+            "a refusal has to be the estate envelope, not an empty 503: {body}"
+        );
+        assert!(
+            body.to_lowercase().contains("retry-after"),
+            "a client needs to be told when to come back: {body}"
+        );
+
+        // And the patient is still visible while the ward is full.
+        let (sh, _) = http_get(addr, "/api/v1/health").await;
+        assert_eq!(sh, 200, "health is exempt: a monitor must see the service during a flood");
+    }
+
+    /// A bound that never opens again is a bound that becomes an outage. The permit must be released
+    /// when the response finishes, or the second burst finds a dead door.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_door_opens_again_after_the_burst() {
+        let app = door_app(1, Duration::from_millis(50));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+
+        for round in 0..5 {
+            let (s, _) = http_get(addr, "/slow").await;
+            assert_eq!(s, 200, "round {round} found the door shut after a released permit");
+        }
     }
 }
