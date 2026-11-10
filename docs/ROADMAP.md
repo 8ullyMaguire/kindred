@@ -881,3 +881,13 @@ field arrives by owner decision, so the ramp is sequenced rather than impossible
 source" is answered twice — FB5 declares the sources, FB8 is the first non-owner one. The rest of §P5
 stands unchanged, and GM7 (`meta.gravity` is not coming back) governs all of this: the reader may see
 **their own** field, and nothing on any surface may say the instance field exists.
+
+## P7 — the memory plateau the gate found (2026-11-10)
+
+The gate failed once on a number that is not about the change it was run for, and it is recorded here
+because a latent defect found by accident is still a defect.
+
+| id | row | why | status |
+| --- | --- | --- | --- |
+| H4 | **The pool cache plateaus above the load test's 512 MB ceiling after a gate's own workload** | `pool_cache::CAPACITY` = **16** pools of up to 1,200 candidates, evicted FIFO by count, not by memory. Measured: a **fresh** instance passes the load test at **412 MB** RssAnon (+20 MB growth); the same instance after one full gate run fails at **535 MB** (+3 MB growth). The growth budget is therefore fine — the *plateau* is not, and the ceiling is 512. The load test's own docstring already knew this ("303 MB on a cold cache and 397 MB after a gate run… a single ceiling turned cache warmth into a failure") and kept the ceiling anyway, which means the gate cannot be run twice against one process without failing | **open, measured, not fixed** — the fix is to bound the cache by *cached candidates*, not by pool count (e.g. ~5 large pools instead of 16), and to prove the cost with the same load test: p95 must stay under 2 s and the plateau under 512. Deliberately not attempted in the commit that deployed the cap change: two gate failures is a stop signal, not a licence to redesign a cache mid-turn |
+| H4a | **Whether the previous binary plateaus at the same level** | this commit did not touch `pool_cache.rs`, but "it was already like that" is a claim, and the cheap version of it — run `kindred-rs.prev` on a spare port, warm it with the gate's seed set, read RssAnon — was not run | **unverified, named** |
