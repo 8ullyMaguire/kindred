@@ -77,6 +77,16 @@ ranking at `&embed=0`), because an eighth weight renormalises every profile and 
 Σw = 1 property the browser and the server share. `meta.embed` says whether it applied,
 how many candidates carried a vector, and why not when it did not.
 
+### Gravity, estate-wide (2026-11-10)
+
+`w` here is the **instance field's share** — a bounded pull toward the instance's theme, blended with
+the reader's own relevance instead of replacing it. Cap 0.30 is the ceiling, which is the same shape
+the rest of the estate uses. Two things the estate's model adds that this README does not implement:
+`w` should be a **function of the reader's accumulated signals** (low on a first visit, rising with use,
+never past the ceiling), and the reader's own taste should be an explicit **reader field** — today
+`score` is the profile's relevance, which is close but is not per-reader state. Definition and
+invariants: `10-Projects/gravity-model.md`.
+
 ## Sidecars and their builders
 
 The server links neither a network stack nor a model. Both live in separate binaries
