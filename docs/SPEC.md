@@ -139,9 +139,27 @@ reader turn disclosure on and off and subtract the two answers.
   ranking.
 - `g = 0` is a supported, tested configuration: the site must work as a neutral recommender.
 
-**Where it applies.** Discovery surfaces only: `/recommend`, `/works/{id}`, `/underrated`, `/surprise`,
-`/path`, `/feed/*`, `/neighbours` (as a tie-break only), the home feed, and the four recommend call
-sites in `pages_extra.rs`.
+**Where it applies — measured, not asserted.** The prior is passed at **seven call sites**, and this
+list is now the output of `grep -rn with_gravity src/` rather than a memory of what was intended
+(2026-11-10):
+
+| route | handler |
+|---|---|
+| `/recommend` | `pages::recommend_page` |
+| `/works/{id}` | `pages::work_page` |
+| `/api/v1/recommend` | `api::recommend_inner` |
+| `/disagree` | `pages_extra::disagree_page` |
+| `/mix` | `pages_extra::mix_page` |
+| `/path` | `pages_extra::path_page` |
+| `/feed/seed/{id}` | `pages_extra::feed_seed` |
+
+**Where it does not, and the earlier version of this paragraph was wrong about it.** It claimed the
+home feed, `/underrated`, `/surprise`, `/neighbours` and `/feed/*`. Measured: **none of them rank
+through the engine.** `/` renders the precomputed shelves sidecar and the index counters, `/feed/shelf`
+and `/feed/tag` serve lists, and `/underrated`/`/surprise`/`/neighbours` answer from the search
+snapshot and the tag graph. That is a stronger fact than the claim it replaces — a reader's first page
+carries no prior at all — and it is the reason invariant 6 is satisfied structurally rather than by a
+coefficient. It was also omitted from the list: `/disagree` and `/mix`.
 
 **Where it must NOT apply.** `/eval`, `/rank/{id}`, `/leaderboard`, `/mirror`, `/api/v1/arena/*`, and the
 arena's candidate pairing. These measure or report; a prior inside them makes the site grade its own
@@ -221,7 +239,7 @@ differences is exactly the kind of claim that reads as compliance and behaves as
 | Invariant 1 — never disclosed | shipped 2026-11-09 (`b48da64`) and the reason this port reversed its earlier position | 5 G0 gate arms + `the_prior_moves_the_order` (different order at g=0 and g=0.30 **and** no "gravity"/"owner"/"taste" in the serialised answer) |
 | Invariant 3 — no enumeration | there is no seed-less ranking route to walk: the prior is applied only inside `Engine::recommend`, which requires a seed | measured 2026-11-10 on the live service: `/recommend` (no seed) renders the note "Paste an AO3 work URL or a work id to start" with `items: []`; `/api/v1/recommend` (no seed) answers `400 BAD_REQUEST seed= is required`; `/recommend?sort=taste` is ignored and renders the same empty page. No `sort=taste`, no `for_you` without a seed. Gate arm pending (GM4) |
 | Invariant 5 — ceiling keeps disagreement | `g ≤ 0.30`, a startup error above it | `KINDRED_GRAVITY=0.5 kindred-rs serve` exits naming the cap |
-| Invariant 6 — a stranger gets the instance field | an anonymous reader's first page is the instance field at `g_floor` | this is the shipped behaviour, not an aspiration |
+| Invariant 6 — a stranger gets the honest feed | an anonymous reader's first page carries **no prior at all** — `/` renders precomputed shelves and index counters, so there is nothing to lean. The prior appears only where a seed exists, at the configured constant (default 0.12), which is also the ceiling today because there is no ramp | measured from the seven call sites below, not asserted. Note the vocabulary: kindred has no `g_floor`/`g_slope`/`g_max` in code (`grep -rn 'g_floor\|g_slope' src/` = 0 hits); the estate's three numbers belong to a ramped blend that this product does not have |
 | §5 — "a gravity that does nothing" is the failure to test for | two settings, two served orders, on a fixture | the test above; the *value* is recorded in the operator log instead of `meta.gravity` (see below) |
 
 **One divergence this spec deliberately keeps, recorded so it is not read as an oversight.**
