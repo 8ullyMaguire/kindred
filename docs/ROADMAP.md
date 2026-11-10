@@ -583,7 +583,64 @@ they are listed in `BRAINSTORM-2026-11-09-external.md` under *Dismissed by the o
 *steer* were kept and reworded so no string names the prior: featured works as "the site's picks",
 moods as moods, a soft floor as a floor.
 
-## P1 — what the 2026-11-09 sweep actually changes (564 rows filed, 24 adopted here)
+## P1 — hidden gems are a first-class surface (owner, 2026-11-09)
+
+> "I want hidden gem discovery to be first class."
+
+Everything else in the 2026-11-09 sweeps is a backlog row. This is a pillar: its own definition, its
+own sidecar, its own pages, a place in the nav, its own gate arms, and its own measurement. The reason
+it earns that is structural — the corpus is frozen at 116,433 works, so popularity has finished
+settling. On a live site "under-discovered" is a guess about a moving target; here it is a property
+of a fixed object, measurable once and served forever.
+
+### What "hidden" can honestly mean here
+
+The corpus has kudos, bookmarks, hits, words, chapters, completion, a display date, tags, fandoms and
+author names. It does **not** have comments, bookmark notes, or kudos over time — three of the best
+gem signals in the source sweep are unavailable, and the methodology page has to say so rather than
+imply a sophistication the data cannot support.
+
+| id | row | why | status |
+| --- | --- | --- | --- |
+| GM1 | **A gem score per work, computed offline into `gems.bin`** — one f32 plus a rank per fandom, from five normalised components: (a) *exposure*, the kudos percentile **within its fandom**, (b) *devotion*, bookmarks-per-kudos and bookmarks-per-hit percentile, (c) *craft*, kudos-per-1k-words percentile **within fandom and length band** so short works cannot win on ratio alone, (d) *reach*, how many distinct fandoms the work's bookmarkers read, (e) *singularity*, inverse local density in the 384-d space (few neighbours above 0.8 cosine) | every definition in the sweep is one of these five, and none of them needs a request-time scan. Percentiles are computed per fandom, which is the only way a 200-kudos work in a small fandom and a 5,000-kudos work in a large one are comparable | **P0 — the sidecar is the whole feature** |
+| GM2 | **`gem = z(craft) + z(devotion) + z(reach) + z(singularity) − z(exposure)`**, each component already a within-fandom percentile | additive and inspectable: a work can be a gem for being *unusually read-per-exposed* or for being *unique*, and the score says which. No ML, no training, no dependency | **P0, follows GM1** |
+| GM3 | **The scorer must never read the taste profile** | a gem surface that passes through the prior is a preference surface wearing a costume. Asserted in a test: the gem builder takes the corpus, not `OwnerProfile` | **P0 — a test, not a promise** |
+| GM4 | **Gem rank per fandom and per top-200 tag** stored beside the score | "gems of this fandom" and "enemies-to-lovers gems" are the two most useful cuts and both are O(1) lookups afterwards | **P1** |
+
+### Surfaces, in the order that matters
+
+| id | row | why | status |
+| --- | --- | --- | --- |
+| GS1 | **`/gems`** — all-time, per fandom, by tag, by length, with the methodology in one paragraph above the list and the five components per work | the destination. A per-fandom view of a small fandom may be the single most useful page on the site | **P0** |
+| GS2 | **"Hidden gems like this" on every work page** | the highest-intent surface there is: the reader is already looking at a work they like, and the alternative is the famous neighbour they already know | **P0** |
+| GS3 | **A gem marker in recommendation results, capped at one per ten** | discovery without changing the flow. The cap is the feature: if every page shows gems, the word stops meaning anything | **P1** |
+| GS4 | **`/gems/rescue`** — high craft, zero or near-zero bookmarkers in the corpus | the works no other surface can reach, because no seed points at them | **P1** |
+| GS5 | **A `gem` profile and `&gems=only` on search** | a reader who has read the top twenty of a fandom needs a mode, not a page | **P1** |
+| GS6 | **Gems as a pool source**: the top gem works of the seed's fandom injected as candidates | the pool is the ceiling; a gem that is never a candidate can never be ranked | **P1** |
+| GS7 | **`/go/{id}` click-through redirect** | the only honest way to measure gems without an account: count outbound clicks per surface, compare gem vs non-gem | **P1** |
+| GS8 | **Nav link and one line on `/stats`** | first class means findable from the front page, not only by URL | **P0, with GS1** |
+
+### How we will know the definition is right (or wrong)
+
+| id | row | why | status |
+| --- | --- | --- | --- |
+| GE1 | **Gem-vs-popular arena pairs**, same seed, one work each | the arena already exists and already refuses a verdict below 30 comparisons. A gem that loses more than 60% of pairs against a popular work matched on tags is not a gem, it is a low-kudos work | **P1** |
+| GE2 | **Expert audit: twenty gems a month, logged, with a 60% hit-rate floor** | signals can see ratios, not prose. If the audit drops below the floor, the weights change — written down before the first audit, so the number cannot be moved afterwards | **P1** |
+| GE3 | **No gem surfaces the same work twice in a session**, and no work appears on `/gems` and in a recommendation strip on the same page | scarcity is what makes the marker mean something | **P1** |
+
+### What is explicitly not claimed
+
+The score is a hypothesis about craft inferred from ratios and structure; it cannot read voice,
+pacing or payoff. `docs/FUNCTIONS.md` and `/gems` say that in one sentence each, because a methodology
+page that oversells is worse than no methodology page. Three of the source sweep's best signals
+(comment ratios, bookmark-note rates, kudos trajectories) are unavailable here and should not be
+implied by the UI.
+
+Four of the hundred gem ideas name the owner on a surface; they are filed reframed — editorial picks
+carry an "editorial" label with no name behind it, and notes describe the work, never the preference —
+for the same reason as G0.
+
+## P1 — what the 2026-11-09 sweep actually changes (564 rows filed, 24 adopted there)
 
 The two sweeps (the owner's priority list, 300; an external 280) were deduplicated to 564 and filed
 into Concord project `kindred` as complaints + features + cards. Filing all of them is a backlog, not
