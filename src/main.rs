@@ -108,6 +108,10 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
         let k: usize = flag_value(args, "--k").and_then(|v| v.parse().ok()).unwrap_or(10);
         let arm_a = read(&a)?;
         let arm_b = read(&b)?;
+        // Per-reader deltas are collected through a map, whose iteration order is not stable
+        // between processes. The bootstrap resamples by index, so an unstable order made the
+        // reported interval move between two runs over the SAME two files (observed
+        // [-0.0140,+0.0045] then [-0.0135,+0.0050]). Sorting pins it.
         let mut deltas: Vec<f64> = Vec::new();
         let mut na = 0.0;
         let mut nb = 0.0;
@@ -118,6 +122,7 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
                 nb += vb;
             }
         }
+        deltas.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
         let n = deltas.len();
         if n == 0 {
             anyhow::bail!("the two dumps share no readers");
@@ -171,6 +176,11 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
 
     let report = kindred_rs::eval::run(&engine, &algo, &against, max_readers, k, min_readers)?;
 
+    // A dump is a deliverable in its own right: the caller asked for per-reader recalls to feed
+    // a second arm, and this run's own A/B verdict is beside the point. It used to exit 1 anyway
+    // (because the default comparison is a profile against itself and therefore has no verdict),
+    // so a script driving `--dump-users` saw failure for a file it was holding.
+    let mut wrote_dump = false;
     if let Some(path) = dump {
         use std::io::Write;
         let lists = engine.corpus.reader_lists(3, max_readers)?;
@@ -204,6 +214,7 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
             )?;
         }
         println!("dump: {} readers written to {path}", lists.len());
+        wrote_dump = true;
     }
 
     // A run is recorded as a file, not a row. The running server holds the state DB
@@ -260,10 +271,10 @@ fn run_eval(args: &[String]) -> anyhow::Result<i32> {
         report.why
     );
 
-    // The exit code is the decision: 0 only when the interval excludes zero and the
-    // sample clears the floor. A refusal is a result, so it must be visible to a
-    // script rather than left in the text.
-    Ok(if report.is_verdict() { 0 } else { 1 })
+    // The exit code is the decision: 0 when a dump was written (that was the ask), otherwise 0
+    // only when the interval excludes zero and the sample clears the floor. A refusal is a
+    // result, so it must be visible to a script rather than left in the text.
+    Ok(if wrote_dump || report.is_verdict() { 0 } else { 1 })
 }
 
 fn main() -> anyhow::Result<()> {
