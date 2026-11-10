@@ -22,17 +22,20 @@
 # served were identical. The rule was wrong, not the drill, and it is amended here
 # rather than worked around silently.
 set -euo pipefail
+# A curl that runs out of budget under `set -e`/`pipefail` exits 28 with no output at all, which
+# the caller can only report as "the drill failed (exit 28)". Name the step instead.
+trap 'rc=$?; echo "FAIL: aborted at line $LINENO with exit $rc" >&2' ERR
 
 # A free port, found rather than guessed: 8034 was occupied on the host the first
 # time this ran, and "address already in use" is a drill failure that says nothing
 # about backups.
-PORT="${1:-}"
-if [ -z "$PORT" ]; then
-  for candidate in $(seq 8040 8079); do
-    if ! ss -ltn "sport = :$candidate" | grep -q LISTEN; then PORT="$candidate"; break; fi
-  done
-fi
-[ -n "${PORT:-}" ] || { echo "FAIL: no free port in 8040-8079"; exit 1; }
+# No port scan. Scanning for a free port and then binding it is a check-then-use race, and this
+# host runs nginx on several of 8040-8079 as well as leftover instances from killed runs: the
+# drill would pick a port that answered health from SOMEBODY ELSE'S process, then compare a hash
+# against an instance it did not start (seen: "the drill failed (exit 28)" with no message).
+# Bind :0 and read the port the kernel gave us out of the log.
+LISTEN_PORT="${1:-0}"
+PORT=""
 LIVE_DB="${KINDRED_STATE_DB_LIVE:-/var/lib/kindred/kindred.db}"
 # The ORIGIN, not the public hostname: a drill through the CDN compares two URLs
 # behind one WAF and cannot tell a backup problem from an edge problem.
@@ -70,9 +73,18 @@ INTEG="$(sqlite3 "$TMP/restored.db" 'PRAGMA integrity_check;')"
 echo "drill: integrity_check ok"
 
 KINDRED_STATE_DB="$TMP/restored.db" "$BIN" serve \
-  --listen "127.0.0.1:$PORT" --web-dir "$WEB_DIR" >"$TMP/serve.log" 2>&1 &
+  --listen "127.0.0.1:$LISTEN_PORT" --web-dir "$WEB_DIR" >"$TMP/serve.log" 2>&1 &
 PID=$!
 trap 'kill "$PID" 2>/dev/null || true; rm -rf "$TMP"' EXIT
+
+# The port the kernel chose, from the instance's own log: the server logs the bound address even
+# when asked for :0, so nothing here has to guess or scan.
+for _ in $(seq 1 600); do
+  PORT="$(sed -n 's/.*"addr":"127\.0\.0\.1:\([0-9][0-9]*\)".*/\1/p' "$TMP/serve.log" | head -1)"
+  [ -n "$PORT" ] && break
+  sleep 0.5
+done
+[ -n "$PORT" ] || { echo "FAIL: the instance never logged its address"; tail -5 "$TMP/serve.log"; exit 1; }
 
 # The binary binds only after warming the index and a sample recommendation
 # (~20-40 s on this host), so the wait is generous on purpose.
@@ -100,8 +112,8 @@ copy_mode="$(curl -s "http://127.0.0.1:$PORT/api/v1/health" | grep -o '"state_db
 # I8: the drill names the MIRROR version each instance is serving, not only the state DB
 # mode. A restore that quietly pointed at a different corpus would otherwise pass: the
 # leaderboard hash would differ, but the reason would be invisible.
-live_mirror="$(curl -s -D - -o /dev/null --max-time 30 "$BASE/leaderboard" | tr -d '\r' | sed -n 's/^[Xx]-[Kk]indred-[Mm]irror-[Vv]ersion: *//p' | head -1)"
-copy_mirror="$(curl -s -D - -o /dev/null --max-time 30 "http://127.0.0.1:$PORT/leaderboard" | tr -d '\r' | sed -n 's/^[Xx]-[Kk]indred-[Mm]irror-[Vv]ersion: *//p' | head -1)"
+live_mirror="$(curl -s -D - -o /dev/null --max-time 300 "$BASE/leaderboard" | tr -d '\r' | sed -n 's/^[Xx]-[Kk]indred-[Mm]irror-[Vv]ersion: *//p' | head -1)"
+copy_mirror="$(curl -s -D - -o /dev/null --max-time 300 "http://127.0.0.1:$PORT/leaderboard" | tr -d '\r' | sed -n 's/^[Xx]-[Kk]indred-[Mm]irror-[Vv]ersion: *//p' | head -1)"
 
 echo "drill: live   /leaderboard $live_hash  $live_mode  mirror ${live_mirror:-unknown}"
 echo "drill: copy   /leaderboard $copy_hash  $copy_mode  mirror ${copy_mirror:-unknown}"

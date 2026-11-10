@@ -942,7 +942,11 @@ fn main() -> anyhow::Result<()> {
 
         let addr: std::net::SocketAddr = cfg.listen.parse()?;
         let listener = tokio::net::TcpListener::bind(addr).await?;
-        tracing::info!(%addr, version = build_rev(), "kindred-rs listening");
+        // Log the address the socket actually got, not the one that was asked for: with
+        // `--listen 127.0.0.1:0` the kernel picks the port, and a caller that has to guess
+        // afterwards is a caller that will collide with whatever else is on the host.
+        let bound = listener.local_addr().unwrap_or(addr);
+        tracing::info!(addr = %bound, version = build_rev(), "kindred-rs listening");
 
         axum::serve(listener, app)
             .with_graceful_shutdown(shutdown_signal())
