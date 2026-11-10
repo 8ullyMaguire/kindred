@@ -764,3 +764,72 @@ the other 540. The rest stay in Concord, sorted by `impact/effort`, triaged in t
 Every row above is in Concord with a receipt. Nothing is adopted twice: the sweep's dedupe merged
 8 self-duplicates, and M1–M3 change the *decision* rules the next ranking change will be judged by,
 which is why they come before D1.
+
+## P4 — power users and reach (sweep 2026-11-10)
+
+The product has been built for a reader who arrives in a browser and leaves. This sweep asks the
+opposite question: what does a reader do who already knows what they want, and how does anyone find
+the site at all? Both answers live **outside the server crate** — a terminal client, a bot, an
+extension and a card renderer are separate deployables talking to the HTTP API, because
+`src/corpus.rs` is the only SQLite owner and the server binary carries no network stack
+(`strings target/release/kindred-rs | grep -c rustls` = 0).
+
+84 ideas were filed to Concord (`reach-receipts.jsonl`). Sixteen of them are rows here; the rest are
+on the board. Ordering is by what the next session can actually finish, not by size of ambition.
+
+### The terminal client, which is the cheapest power surface
+
+| id | row | why | status |
+| --- | --- | --- | --- |
+| PW1 | **`kindred --api URL`, shell completions, and one renderer set** (`--format table\|json\|jsonl\|csv\|tsv\|md\|opml`) | the CLI already exists and is a server; a *client* mode is what makes it usable from a laptop with no corpus. Completions come from the clap definition, so they cannot drift. `--format jsonl` is what stops scripts scraping a table | open — **S**, no measurement needed |
+| PW2 | **A documented exit-code contract** (0 ok, 1 no results, 2 usage, 3 network, 4 rate limited, 5 corpus not loaded) printed in `--help` | "found nothing" and "failed" are the same exit code today, which makes every cron job a guess. This is the contract that `watch` and `doctor` are built on | open — **S**, gate arm: four invocations asserting four codes |
+| PW3 | **`kindred watch <query>`** — diff against a local stamp, exit non-zero when something is new | the corpus is frozen, so "something new" only ever means *the index was rebuilt*. That makes this row honest and small, and it is the row that decides whether a user timer is worth writing | open — **S**, and it must say "no new works; the corpus has not moved since `<stamp>`" rather than pretend |
+| PW4 | **`kindred tui`** — three panes, vim keys, works over SSH | the surface a power user asks for by name. Read-only, so it needs no write path and no session | open — **M** |
+| PW5 | **`kindred sql` — a read-only REPL over `search.db`** | the most useful thing a power user can be given, and the one with a trap: a second SQLite opener inside this repo would break the single-owner rule. It goes through `corpus`, is gated to `SELECT`, and refuses anything else **by name** | open — **M**; gate arm: an `UPDATE` is refused with a sentence, not a panic |
+| PW6 | **`kindred serve --stdio`** plus a Neovim plugin and a VS Code panel | one long-lived process instead of one process per keystroke; the plugin shape that gets the site into an editor | open — **M** |
+
+### The automation spine
+
+| id | row | why | status |
+| --- | --- | --- | --- |
+| PW7 | **Scoped API tokens** (`read`, `arena`) with per-token counters and revocation the owner can see | there is one token and no scopes, so a bot and a backup script hold the same power. Also the prerequisite for every bot row below | open — **M**, table + three routes + `X-RateLimit-*` assertions |
+| PW8 | **`kindred doctor`** — API reachability, version skew, token scope, clock skew, mirror age, one line each with a fix | support cost is the thing that kills a small site's reach; this converts "it does not work" into a paste | open — **S** |
+| PW9 | **SSE (`GET /api/v1/stream`) and signed webhooks** — refused *as specified* | a stream that promises "new works as they arrive" is a lie on a frozen corpus: nothing arrives. What is honest is a webhook on **index rebuild** and on **arena threshold**, and that is a different, smaller row. Filed to Concord as the stream; the roadmap records the smaller shape | **refused as specified**; the rebuild webhook is open — **M** |
+
+### Bots, starting with the one that would actually be used
+
+| id | row | why | status |
+| --- | --- | --- | --- |
+| RC1 | **`/rec`, `/tag`, `/why` in Discord, ephemeral by default with a "post to channel" button** | a fandom server is where this audience already is, and ephemeral-by-default is the one decision that keeps a bot welcome. `/why` is the row that makes the site auditable inside a chat | open — **M**, separate crate `kindred-bot` (no network in the server), config in one row per guild |
+| RC2 | **Arena voting in a DM** — ten pairs as buttons, feeding the same `arena-votes.jsonl` | the arena is stuck at 0 votes against a 30-vote floor, and a bot is the only realistic way to clear it. This row is the difference between a ranking that can be judged and one that cannot | open — **M**, and it is the highest-value row in this section |
+| RC3 | **Privacy that a reader can check**: Discord id + saved work ids only, 30-day expiry, `/delete-my-data` | a bot that stores nothing else can say so in one line, and a `/privacy` command that prints the actual row is better than a policy page | open — **S**, must ship with RC1, not after it |
+| RC4 | **A Matrix bot with the same commands** | one transport abstraction, two networks; the estate already runs Matrix, so the deploy shape is known | open — **M**, only after RC1 proves the commands |
+
+### Where readers and crawlers arrive
+
+| id | row | why | status |
+| --- | --- | --- | --- |
+| RC5 | **`/from?url=<ao3 url>`** — one form, one GET, five works, no JavaScript | the simplest possible surface, and the URL a bookmarklet, an extension, a share sheet and a chat bot all point at. Every other reach row is a wrapper around this page | open — **S**; this is the first row to do |
+| RC6 | **A `/tools` page with every snippet beside its text** — bookmarklet, userscript, embed, RSS, bot invite | reach that cannot be copied in one click is reach that does not happen. The page also makes the surface inventory legible to a reader | open — **S** |
+| RC7 | **A share card endpoint `/api/v1/card/{work}.png`** | Discord, Slack and Mastodon unfurls are free reach, and a card with three tags outperforms a bare link. Constraint: **no headless browser** and no font discovery, so it renders from a committed bitmap font or emits SVG | open — **M**; the SVG form first, PNG only if a fixed raster is proven to matter |
+| RC8 | **A browser extension side panel and a 60-line userscript** | the panel is the version that survives; the userscript is the version people will actually install. Both consume `/from?url=` and add nothing to the server | open — **M** |
+| RC9 | **Honest pSEO: tag-page sitemap entries, `ItemList` structured data, and a generated fandom paragraph from measured stats** | the site already has `sitemap.xml` with 8 URLs and per-page robots policy. Adding 116k work URLs would be thin duplicates (already refused with a number); adding tag pages with a paragraph of measured facts is not | open — **M**, and the copy must name its own numbers or it does not ship |
+| RC10 | **There is no unsolicited posting, no tracking parameter, and no gravity disclosure in any bot** | an auto-replying bot in someone else's community is how a small site earns a block; `?ref=` style parameters would make the reach measurable and the site greasy. The bots answer when asked, and the ranking explanation in a chat message never names a prior | **policy**, asserted by a gate arm over the bot's fixed request set |
+
+### The instrument that decides whether any of this is good
+
+| id | row | why | status |
+| --- | --- | --- | --- |
+| MT1 | **Fifty human-judged similar-work pairs, recorded as a golden set** | three surfaces are blocked on it: R5's "textually similar" strip, registry row D1's pool injection, and now RC1/RC8, where a bot that shows five works is making a similarity claim in public. Held-out recall cannot judge it — a tags-only arm scores ~0.01 because bookmarks are co-readership-shaped | open — **M**, and it is the **first** row in this section, because it prices every other one |
+| MT2 | **A bot-contract gate arm and a reach census** — the fixed request set a bot depends on, plus per-surface request counts in `/stats`, no identifiers | a bot is a client with no compiler: the API can change and the only symptom is a silent failure in someone else's server. Counts make the next reach decision a number | open — **S** for the arm, **M** for the census |
+
+**Pre-registered rule for MT1, before any pair is judged.** A surface may call a set of works
+"similar" only if **≥ 70 % of its top-5 slots are judged correct** on 50 pairs (agreement with a
+human judge, per slot, majority over two readings of the same pair). Below 0.70 the surface ships
+labelled "shares tags" and names the tags it shares, which is a claim the code can prove. Two of the
+three surfaces that need this rule are already built (R5's strip, the work page's centre column);
+the rule is written here first so that building them cannot change it afterwards.
+
+Nothing in this section is a new runtime dependency: `kindred-bot` and the extension are separate
+artefacts, the card renderer is inside the server but draws from a committed bitmap or writes SVG,
+and the terminal client is the existing binary with a `--api` flag.
