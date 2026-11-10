@@ -119,6 +119,23 @@ wstat=$(code "$BASE/api/v1/works/30788489")
 
 # First call after a restart reads the mirror cold (a spinning disk, random
 # seeks): measured, not failed. The SECOND call is the one that must be fast.
+# A freshly restarted server runs its own warm-up in the background (measured 75 s on a loaded
+# host). Timing a request while that runs measures the warm-up: on a restart 15 s before the gate,
+# the "warm" call here took 44.7 s and tripped the 15 s budget below, while the same request
+# answered in 43 ms a minute later. So wait for the instance to say it is warm, and say how long
+# that took — and treat "never warm" as the failure it is.
+warm_seen=0
+warm_t0=$(date +%s)
+for _ in $(seq 1 300); do
+  hasi "$(curl -s --max-time 20 "$BASE/api/v1/health")" '"warm":true' && { warm_seen=1; break; }
+  sleep 1
+done
+warm_s=$(( $(date +%s) - warm_t0 ))
+if [ "$warm_seen" = "1" ]; then
+  ok "the instance reports warm after ${warm_s}s (before any timing)"
+else
+  bad "the instance never reported warm within ${warm_s}s — its warm-up is stuck, not slow"
+fi
 cold_t=$(curl -s -o /dev/null -w '%{time_total}' --max-time "$SLOW" "$BASE/api/v1/recommend?seed=$SEED&n=10" 2>/dev/null)
 note "cold recommend ${cold_t}s (informational)"
 rec=$(body "$BASE/api/v1/recommend?seed=$SEED&n=10")
