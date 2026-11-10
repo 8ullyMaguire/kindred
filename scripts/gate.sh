@@ -9,6 +9,18 @@ pass=0
 fail=0
 skip=0
 
+# H8: a result is only a verdict if the host could produce one. Three runs on 2026-11-10 failed on
+# three different arms and every one was contention — the box was at load 73 on four cores because a
+# darkhold build was running elsewhere — and a false red is how a real regression gets dismissed later.
+# The check is its own script so it can be tested without running the gate: scripts/gate-precheck-test.sh.
+precheck="$(bash "$(dirname "$0")/gate-precheck.sh" 2>&1)"
+precheck_rc=$?
+printf '  ..   %s\n' "$precheck"
+if [ "$precheck_rc" -ne 0 ]; then
+  printf 'NO VERDICT: refusing to score a run this host cannot support (exit 2, same as unreachable)\n'
+  exit 2
+fi
+
 ok()   { pass=$((pass+1)); printf '  ok   %s\n' "$1"; }
 bad()  { fail=$((fail+1)); printf '  FAIL %s\n' "$1"; }
 note() { printf '  ..   %s\n' "$1"; }
