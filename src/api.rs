@@ -143,6 +143,14 @@ const POOL_PATHS: &[&str] = &[
     "/path/",
     "/feed/seed",
     "/disagree",
+    // The tag page builds no candidate pool, but it is the same COST CLASS: `tag_payload` issues
+    // six scattered reads over the 1.9 GB mirror and `neighbours` alone is 2.2 s cold over
+    // `cooccurrence_edges`. Measured 2026-11-11: a 450-IP scraper walking 5 410 distinct
+    // `/tags/{id}` in seven minutes held 900 sockets; every tag page ended past Cloudflare's 125 s
+    // wall and the process reached its 512 blocking threads, because these routes were outside
+    // both doors. A cheap route that a stranger can enumerate at request rate belongs behind one.
+    "/tags/",
+    "/feed/tags/",
 ];
 
 fn builds_a_pool(path: &str) -> bool {
