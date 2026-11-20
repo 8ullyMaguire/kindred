@@ -1,7 +1,7 @@
 use kindred_rs::ingest::parse::WorkMeta;
 use kindred_rs::taste_archive::{
-    archive_work_bundle, classify_page_error, parse_bookmarks, select_candidates,
-    PrivatePreferences, Signal,
+    archive_work_bundle, backoff_delay, classify_page_error, parse_bookmarks,
+    select_candidates, PrivatePreferences, Signal,
 };
 
 #[test]
@@ -96,4 +96,13 @@ fn adult_gate_is_recorded_without_a_body() {
         Some("adult_gate")
     );
     assert_eq!(classify_page_error("<h2>Normal Work</h2>"), None);
+}
+
+
+#[test]
+fn rate_limit_backoff_respects_retry_after_and_caps() {
+    assert_eq!(backoff_delay(429, 1, None).as_secs(), 30);
+    assert_eq!(backoff_delay(429, 2, None).as_secs(), 60);
+    assert_eq!(backoff_delay(403, 1, Some("120")).as_secs(), 120);
+    assert_eq!(backoff_delay(429, 1, Some("9999")).as_secs(), 600);
 }

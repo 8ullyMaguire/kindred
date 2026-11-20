@@ -662,6 +662,18 @@ fn extract_body(html: &str) -> Option<Vec<u8>> {
     (!text.is_empty()).then(|| text.into_bytes())
 }
 
+/// Respect `Retry-After` when AO3 sends one; otherwise back off exponentially.
+/// Capped so a hostile header cannot park the archive indefinitely.
+pub fn backoff_delay(status: u16, attempt: usize, retry_after: Option<&str>) -> Duration {
+    let base = if status == 429 { 30u64 } else { 60u64 };
+    let exponent = attempt.saturating_sub(1).min(3) as u32;
+    let exponential = base.saturating_mul(2u64.saturating_pow(exponent));
+    let requested = retry_after
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    Duration::from_secs(exponential.max(requested).min(600))
+}
+
 fn check_robots(client: &reqwest::blocking::Client) -> Result<()> {
     let body = client
         .get("https://archiveofourown.org/robots.txt")
@@ -719,6 +731,14 @@ pub fn fetch_and_archive(options: &ArchiveOptions, ids: &[i64]) -> Result<Archiv
             if consecutive_rate_limits >= 3 {
                 bail!("sustained {status} from AO3; stopping after three occurrences");
             }
+            let retry_after = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            let delay = backoff_delay(status, consecutive_rate_limits, retry_after.as_deref());
+            eprintln!("work {id}: status {status}; backing off {}s", delay.as_secs());
+            std::thread::sleep(delay);
             report.failed += 1;
             continue;
         }
