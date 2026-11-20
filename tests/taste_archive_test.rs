@@ -1,7 +1,7 @@
 use kindred_rs::ingest::parse::WorkMeta;
 use kindred_rs::taste_archive::{
     archive_work_bundle, backoff_delay, classify_page_error, parse_bookmarks,
-    select_candidates, PrivatePreferences, Signal,
+    select_candidates, PrivatePreferences, Signal, CONNECT_TIMEOUT, REQUEST_TIMEOUT,
 };
 
 #[test]
@@ -105,4 +105,11 @@ fn rate_limit_backoff_respects_retry_after_and_caps() {
     assert_eq!(backoff_delay(429, 2, None).as_secs(), 60);
     assert_eq!(backoff_delay(403, 1, Some("120")).as_secs(), 120);
     assert_eq!(backoff_delay(429, 1, Some("9999")).as_secs(), 600);
+}
+
+
+#[test]
+fn request_timeouts_are_bounded() {
+    assert_eq!(REQUEST_TIMEOUT.as_secs(), 45);
+    assert_eq!(CONNECT_TIMEOUT.as_secs(), 10);
 }

@@ -16,6 +16,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const PREFERENCE_VERSION: u32 = 1;
+/// A paced archive must not hang forever on one stalled AO3 connection.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Signal {
@@ -699,7 +702,10 @@ pub fn fetch_and_archive(options: &ArchiveOptions, ids: &[i64]) -> Result<Archiv
         selected: ids.len().min(options.limit),
         ..ArchiveReport::default()
     };
-    let client = reqwest::blocking::Client::builder().build()?;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(REQUEST_TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .build()?;
     check_robots(&client)?;
     fs::create_dir_all(options.archive_root.join("works"))?;
 
