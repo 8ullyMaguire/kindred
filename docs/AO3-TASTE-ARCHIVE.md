@@ -1,6 +1,6 @@
 # AO3 personal taste archive
 
-Status: parser, candidate selection, archive writer and CLI shipped 2026-11-20; 100-work pilot third attempt killed after a stalled request; request timeout added; 43/100 archived, resumable.
+Status: parser, candidate selection, archive writer and CLI shipped 2026-11-20; 100-work pilot blocked by AO3 rate limiting after four attempts; 44/100 archived; needs a slower/external work-HTML source.
 
 - Spec: `~/secondbrain/10-Projects/ao3-recommender/2026-11-20-ao3-taste-archive-spec.md`
 - Plan: `~/secondbrain/10-Projects/ao3-recommender/2026-11-20-ao3-taste-archive-plan.md`
