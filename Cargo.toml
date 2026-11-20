@@ -24,6 +24,11 @@ required-features = ["ingest"]
 # a server with no model in it, which `strings target/release/kindred-rs | grep -ci candle`
 # proves with a zero.
 [[bin]]
+name = "ao3-taste-archive"
+path = "src/bin/ao3_taste_archive.rs"
+required-features = ["ingest"]
+
+[[bin]]
 name = "kindred-embed"
 path = "src/bin/kindred_embed.rs"
 required-features = ["embed-model"]
@@ -31,7 +36,7 @@ required-features = ["embed-model"]
 [features]
 # Off by default so `cargo build --release` produces a server with no network stack
 # and no HTML parser in it. `cargo build --release --features ingest` produces both.
-ingest = ["dep:reqwest", "dep:scraper", "dep:chrono"]
+ingest = ["dep:reqwest", "dep:scraper", "dep:chrono", "dep:sha2"]
 # Off by default so the server binary links no inference engine. What it links instead is the
 # sidecar the builder writes: a table of f32 rows, read by `src/embed.rs`.
 embed-model = [
@@ -69,6 +74,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 thiserror = "2"
 anyhow = "1"
 chrono = { version = "0.4", features = ["clock", "serde"], optional = true }
+sha2 = { version = "0.10", optional = true }
 scraper = { version = "0.27", optional = true }
 reqwest = { version = "0.12", optional = true, default-features = false, features = [
   "blocking",
