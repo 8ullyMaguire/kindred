@@ -104,7 +104,8 @@ fn rate_limit_backoff_respects_retry_after_and_caps() {
     assert_eq!(backoff_delay(429, 1, None).as_secs(), 30);
     assert_eq!(backoff_delay(429, 2, None).as_secs(), 60);
     assert_eq!(backoff_delay(403, 1, Some("120")).as_secs(), 120);
-    assert_eq!(backoff_delay(429, 1, Some("9999")).as_secs(), 600);
+    assert_eq!(backoff_delay(429, 1, Some("9999")).as_secs(), 1200);
+    assert_eq!(backoff_delay(403, 6, None).as_secs(), 1200);
 }
 
 

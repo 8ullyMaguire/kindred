@@ -669,12 +669,12 @@ fn extract_body(html: &str) -> Option<Vec<u8>> {
 /// Capped so a hostile header cannot park the archive indefinitely.
 pub fn backoff_delay(status: u16, attempt: usize, retry_after: Option<&str>) -> Duration {
     let base = if status == 429 { 30u64 } else { 60u64 };
-    let exponent = attempt.saturating_sub(1).min(3) as u32;
+    let exponent = attempt.saturating_sub(1).min(5) as u32;
     let exponential = base.saturating_mul(2u64.saturating_pow(exponent));
     let requested = retry_after
         .and_then(|value| value.trim().parse::<u64>().ok())
         .unwrap_or(0);
-    Duration::from_secs(exponential.max(requested).min(600))
+    Duration::from_secs(exponential.max(requested).min(1200))
 }
 
 fn check_robots(client: &reqwest::blocking::Client) -> Result<()> {
