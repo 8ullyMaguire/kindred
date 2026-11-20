@@ -32,6 +32,8 @@ pub mod signals;
 pub mod sitemap;
 pub mod state;
 pub mod state_db;
+#[cfg(feature = "ingest")]
+pub mod taste_archive;
 pub mod taggraph;
 pub mod tune;
 

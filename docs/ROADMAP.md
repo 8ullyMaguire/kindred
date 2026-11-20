@@ -898,4 +898,4 @@ because a latent defect found by accident is still a defect.
 
 | H4a | **Whether the previous binary plateaus at the same level** | this commit did not touch `pool_cache.rs`, but "it was already like that" is a claim, and the cheap version of it — run `kindred-rs.prev` on a spare port, warm it with the gate's seed set, read RssAnon — was not run | **unverified, named** |
 
-| TA1 | **AO3 personal taste archive — separate capability, not a recommender change** | 2026-11-20 census: Kindred already crawls/mirrors metadata and has a title-based owner profile, but stores no raw work pages, no bodies, and no private bookmarks-derived preference file. | **spec/plan written; RED test next**. See `docs/AO3-TASTE-ARCHIVE.md`. |
+| TA1 | **AO3 personal taste archive — separate capability, not a recommender change** | 2026-11-20 census: Kindred already crawls/mirrors metadata and has a title-based owner profile, but stores no raw work pages, no bodies, and no private bookmarks-derived preference file. | **parser GREEN 1/1; mutant failed and restored; CLI/archive writer next**. See `docs/AO3-TASTE-ARCHIVE.md`. |

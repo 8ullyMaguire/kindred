@@ -19,4 +19,4 @@ Private preferences live at `config/ao3-taste.local.json`, mode `0600`, gitignor
 - `cargo clippy -p kindred-rs --features ingest --all-targets -- -D warnings`
 - `bash scripts/check-provenance.sh`
 
-Current result: RED proven 2026-11-20 — `cargo test -p kindred-rs --features ingest --test taste_archive_test` failed with `error[E0432]: unresolved import kindred_rs::taste_archive`. Next step: implement the parser.
+Current result 2026-11-20: RED proven first (`error[E0432]: unresolved import kindred_rs::taste_archive`), then GREEN after implementing `src/taste_archive.rs`: `cargo test -p kindred-rs --features ingest --test taste_archive_test` → `test result: ok. 1 passed; 0 failed`. Mutant mapping dislikes to liked tags failed with exit 101 and was restored from `/tmp/ao3-taste-archive-clean.rs`. Targeted clippy emitted no taste_archive warnings. `scripts/check-provenance.sh` is not in this Rust tree; it lives in the Go tree, so it is not a gate for this change. Next step: CLI and archive writer.
