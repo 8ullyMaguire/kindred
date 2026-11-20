@@ -742,6 +742,7 @@ pub fn fetch_and_archive(options: &ArchiveOptions, ids: &[i64]) -> Result<Archiv
                 .get(reqwest::header::RETRY_AFTER)
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned);
+            drop(response);
             let delay = backoff_delay(status, consecutive_rate_limits, retry_after.as_deref());
             eprintln!("work {id}: status {status}; backing off {}s", delay.as_secs());
             std::thread::sleep(delay);

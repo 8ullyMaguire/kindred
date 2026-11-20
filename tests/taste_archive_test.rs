@@ -114,3 +114,14 @@ fn request_timeouts_are_bounded() {
     assert_eq!(REQUEST_TIMEOUT.as_secs(), 45);
     assert_eq!(CONNECT_TIMEOUT.as_secs(), 10);
 }
+
+
+#[test]
+fn rate_limit_response_is_dropped_before_backoff() {
+    let source = include_str!("../src/taste_archive.rs");
+    let start = source.find("if status == 429 || status == 403 {").expect("rate-limit branch");
+    let branch = &source[start..start + 900];
+    let dropped = branch.find("drop(response)").expect("response dropped");
+    let slept = branch.find("thread::sleep(delay)").expect("backoff sleep");
+    assert!(dropped < slept, "drop the 429 response before sleeping");
+}
