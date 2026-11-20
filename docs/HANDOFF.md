@@ -1,5 +1,7 @@
 # Handoff — kindred Rust/Axum port
 
+2026-11-20: AO3 personal taste archive spec/plan written; RED test next. See `docs/AO3-TASTE-ARCHIVE.md`.
+
 2026-11-07 (evening). `docs/ROADMAP.md` holds the P1 parity table, the cutover
 record, and the archive criterion.
 

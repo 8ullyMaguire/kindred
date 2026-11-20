@@ -5,3 +5,7 @@
 *.db
 *.db-wal
 *.db-shm
+
+# AO3 personal taste archive (private)
+/config/ao3-taste.local.json
+/archive/ao3-taste/
