@@ -1,6 +1,6 @@
 # Handoff — kindred Rust/Axum port
 
-2026-11-20: AO3 personal taste archive CLI/archive writer GREEN (4/4), mutant failed and restored, one-work live smoke passed; 100-work pilot resumed with 5s pacing; 43/100 archived at last state check, completion pending. See `docs/AO3-TASTE-ARCHIVE.md`.
+2026-11-20: AO3 personal taste archive CLI/archive writer GREEN (4/4), mutant failed and restored, one-work live smoke passed; 100-work pilot rate-limited twice; 43/100 archived (9 bodies), resumable after AO3 cooldown. See `docs/AO3-TASTE-ARCHIVE.md`.
 
 2026-11-07 (evening). `docs/ROADMAP.md` holds the P1 parity table, the cutover
 record, and the archive criterion.
