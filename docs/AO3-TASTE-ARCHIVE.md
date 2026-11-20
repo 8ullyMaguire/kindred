@@ -1,6 +1,6 @@
 # AO3 personal taste archive
 
-Status: parser, candidate selection, archive writer and CLI shipped 2026-11-20; 100-work pilot attempted twice; AO3 rate-limited both times; backoff added; 43/100 archived, resumable.
+Status: parser, candidate selection, archive writer and CLI shipped 2026-11-20; 100-work pilot third attempt in flight with Retry-After/exponential backoff; 43/100 archived at last state check.
 
 - Spec: `~/secondbrain/10-Projects/ao3-recommender/2026-11-20-ao3-taste-archive-spec.md`
 - Plan: `~/secondbrain/10-Projects/ao3-recommender/2026-11-20-ao3-taste-archive-plan.md`
