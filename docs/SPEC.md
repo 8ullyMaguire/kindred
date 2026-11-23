@@ -411,6 +411,14 @@ Three consequences, and they are the whole of this section:
   must do is stay correct and honest while the number stops moving — which is what the
   age field and the `stale` condition are for.
 
+**Freshness bound, 2026-11-23 (delegated best judgement).** The "stated interval" above is now stated: a mirror whose
+`max_updated` is more than **7 days** old is `stale: true` with the age published on every page and in
+`/api/v1/mirror/status`; a stable new mirror version is reloaded within **15 minutes** of detection. These are
+honesty thresholds, not an uptime promise — AO3 being down is normal, and a stale mirror stays readable with the flag
+set. Acceptance for the follow-up work: a test seeds a 6-day-old and an 8-day-old mirror and asserts only the latter
+is stale, and a test proves the reload happens within the bound after two stable reads. This note decides the bound;
+it does not claim the implementation already meets it.
+
 ### 6d. Findability: which pages are ours, and which are AO3's
 
 R13 said "pages are noindex" and R2 said "Open Graph, sitemap, index the site". They
