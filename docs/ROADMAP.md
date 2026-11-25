@@ -901,6 +901,6 @@ because a latent defect found by accident is still a defect.
 | TA1 | **AO3 personal taste archive — separate capability, not a recommender change** | 2026-11-20 census: Kindred already crawls/mirrors metadata and has a title-based owner profile, but stores no raw work pages, no bodies, and no private bookmarks-derived preference file. | **CLI/archive writer GREEN 4/4; mutant failed and restored; two one-work live smokes passed (adult gate + public body); 100-work pilot next**. See `docs/AO3-TASTE-ARCHIVE.md`. |
 
 
-## 2026-11-26 — canonical scraper adoption (planned)
+## 2026-11-26 — canonical scraper adoption (shipped a5e4e2e)
 
 Kindred will parse AO3 through the family `fanfic-scrapers` library and delete its local `src/ingest/parse.rs` and `fetch.rs`. The shared library gains gallery-dl-style pacing: 0.5–1.5s jitter, 429 floor 60s with bounded retries, stop on 503. Verify with `cargo test --features ingest ingest::parse`.
