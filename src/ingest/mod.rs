@@ -32,12 +32,10 @@
 //! text; it does not touch `kindred.db`. Those were kindling's extra surface and none of
 //! them is needed for a recommender over metadata.
 
-pub mod fetch;
 pub mod parse;
 pub mod state;
 pub mod store;
 
-pub use fetch::Fetcher;
 pub use parse::WorkMeta;
 pub use state::IngestState;
 pub use store::Mirror;

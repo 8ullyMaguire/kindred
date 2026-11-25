@@ -25,8 +25,12 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
-use kindred_rs::ingest::{fetch, parse, Fetcher, IngestState, Mirror};
+use anyhow::{bail, Result};
+
+const AO3_USER_AGENT: &str =
+    "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
+use fanfic_scrapers::pace::{fetch_text_blocking, Pacing};
+use kindred_rs::ingest::{parse, IngestState, Mirror};
 
 fn usage() -> ! {
     eprintln!(
@@ -160,7 +164,15 @@ fn run() -> Result<()> {
         Some(Mirror::open(&args.db)?)
     };
     let st = IngestState::open(&args.state)?;
-    let fetcher = Fetcher::new(Duration::from_secs(args.delay), args.retries)?;
+    let pacing = Pacing {
+        jitter_min_ms: args.delay.saturating_mul(1000),
+        jitter_max_ms: args.delay.saturating_mul(1000).saturating_add(500),
+        retry_429_floor: Duration::from_secs(60),
+        max_retries: args.retries,
+    };
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()?;
 
     let mut applied = 0usize;
     let mut failures = 0usize;
@@ -171,15 +183,15 @@ fn run() -> Result<()> {
             start_page = 1;
         }
         for page in start_page..start_page + args.pages {
-            let url = fetch::tag_listing_url(tag, page);
+            let url = parse::tag_listing_url(tag, page);
             println!("page {page}: {url}");
-            let html = match fetcher.get(&url) {
+            let html = match fetch_text_blocking(&client, &url, &pacing, AO3_USER_AGENT) {
                 Ok(h) => h,
                 Err(e) => {
                     // Record and stop: a listing page that cannot be fetched means the
                     // rest of the walk would be a different population, not a continuation.
-                    st.record(tag, page - 1, false, 0, 0, 0, 1, &format!("{e:#}"))?;
-                    eprintln!("kindred-ingest: {e:#}");
+                    st.record(tag, page - 1, false, 0, 0, 0, 1, &format!("{e}"))?;
+                    eprintln!("kindred-ingest: {e}");
                     bail!("stopped after page {}", page - 1);
                 }
             };
@@ -250,12 +262,12 @@ fn run() -> Result<()> {
             if applied >= args.limit {
                 break;
             }
-            let url = fetch::work_url(*id);
-            let html = match fetcher.get(&url) {
+            let url = parse::work_url(*id);
+            let html = match fetch_text_blocking(&client, &url, &pacing, AO3_USER_AGENT) {
                 Ok(h) => h,
                 Err(e) => {
-                    eprintln!("kindred-ingest: work {id}: {e:#}");
-                    st.record(&format!("work:{id}"), 0, false, 0, 0, 0, 1, &format!("{e:#}"))?;
+                    eprintln!("kindred-ingest: work {id}: {e}");
+                    st.record(&format!("work:{id}"), 0, false, 0, 0, 0, 1, &format!("{e}"))?;
                     failures += 1;
                     continue;
                 }

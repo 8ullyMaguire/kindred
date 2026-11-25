@@ -36,7 +36,7 @@ required-features = ["embed-model"]
 [features]
 # Off by default so `cargo build --release` produces a server with no network stack
 # and no HTML parser in it. `cargo build --release --features ingest` produces both.
-ingest = ["dep:reqwest", "dep:scraper", "dep:chrono", "dep:sha2"]
+ingest = ["dep:reqwest", "dep:scraper", "dep:chrono", "dep:sha2", "dep:fanfic-scrapers"]
 # Off by default so the server binary links no inference engine. What it links instead is the
 # sidecar the builder writes: a table of f32 rows, read by `src/embed.rs`.
 embed-model = [
@@ -48,6 +48,9 @@ embed-model = [
 ]
 
 [dependencies]
+# The family scraper library: AO3 HTML grammar and request pacing live here.
+fanfic-scrapers = { path = "../../../code/rust/fanfic-scrapers", features = ["blocking"], optional = true }
+
 # The estate's candidate-generation arithmetic. Extracted from this crate (K3) and adopted
 # back by deletion: MMR, the capped convex blends and the pool union live there now.
 # The build host needs a sibling symlink at `../polaris-candidates`.
