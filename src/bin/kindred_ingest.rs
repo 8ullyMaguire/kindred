@@ -176,6 +176,10 @@ fn run() -> Result<()> {
 
     let mut applied = 0usize;
     let mut failures = 0usize;
+    // AO3 saying "slow down" is not the tool breaking. Before 2026-12-11 a run of 25
+    // refreshes counted 15 rate-limit refusals as failures, exited 1, and kept asking
+    // work after work — which is how one refusal became fifteen.
+    let mut deferred = 0usize;
 
     if let Some(tag) = &args.tag {
         let mut start_page = st.target(tag)?.map(|t| t.last_page + 1).unwrap_or(1);
@@ -265,6 +269,14 @@ fn run() -> Result<()> {
             let url = parse::work_url(*id);
             let html = match fetch_text_blocking(&client, &url, &pacing, AO3_USER_AGENT) {
                 Ok(h) => h,
+                Err(e) if is_rate_limit(&e) => {
+                    // Stop the run, do not continue into more refusals. The doc header
+                    // promised this; the loop did the opposite.
+                    eprintln!("kindred-ingest: work {id}: {e}");
+                    st.record(&format!("work:{id}"), 0, false, 0, 0, 0, 0, "rate limited")?;
+                    deferred += 1;
+                    break;
+                }
                 Err(e) => {
                     eprintln!("kindred-ingest: work {id}: {e}");
                     st.record(&format!("work:{id}"), 0, false, 0, 0, 0, 1, &format!("{e}"))?;
@@ -297,11 +309,32 @@ fn run() -> Result<()> {
     }
 
     println!(
-        "done: {applied} works applied, {failures} failed{}",
+        "done: {applied} works applied, {failures} failed, {deferred} deferred (rate limited){}",
         if args.dry_run { " (dry run — nothing written)" } else { "" }
     );
     if failures > 0 {
         bail!("{failures} work(s) failed");
     }
     Ok(())
+}
+
+/// Whether the scrapers crate called this a rate-limit refusal (`429`/`503`).
+fn is_rate_limit(error: &fanfic_scrapers::ScrapeError) -> bool {
+    matches!(error, fanfic_scrapers::ScrapeError::RateLimited(_))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_rate_limit;
+    use fanfic_scrapers::ScrapeError;
+
+    #[test]
+    fn a_rate_limit_is_not_a_failure() {
+        assert!(is_rate_limit(&ScrapeError::RateLimited(
+            "429 after bounded retries".into()
+        )));
+        assert!(is_rate_limit(&ScrapeError::RateLimited(
+            "503: source asked us to back off".into()
+        )));
+    }
 }
